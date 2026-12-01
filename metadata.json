@@ -1,0 +1,8 @@
+{
+  "name": "Silsilah Keluarga - Pustaka Nasab & Pohon Keluarga",
+  "description": "Aplikasi manajemen dan visualisasi pohon silsilah keluarga interaktif antargenerasi dengan profil anggota lengkap, galeri foto, arsip dokumen, timeline sejarah, dan ekspor.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
