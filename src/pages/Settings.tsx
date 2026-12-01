@@ -240,8 +240,11 @@ export function Settings({ settings, onDataChanged, onNotify }: SettingsProps) {
           </h3>
         </div>
         <p className="text-xs leading-relaxed text-[#526058]">
-          Proyek terhubung ke <span className="font-mono text-[#1A241E]">{SUPABASE_URL}</span>. Skema SQL terpadu pada{' '}
-          <span className="font-mono text-[#1A241E]">supabase/migrations/001_family_tree_schema.sql</span> menyiapkan tabel, hak akses RLS, Realtime, serta bucket Storage untuk foto & logo keluarga.
+          Aplikasi terhubung secara realtime ke <span className="font-mono text-[#1A241E]">{SUPABASE_URL}</span> (siap untuk produksi Vercel pada{' '}
+          <span className="font-mono text-[#1A241E]">https://silsilah-keluarga-pro-edition.vercel.app</span>). Pastikan Environment Variables{' '}
+          <span className="font-mono text-[#1A241E]">VITE_SUPABASE_URL</span> dan{' '}
+          <span className="font-mono text-[#1A241E]">VITE_SUPABASE_ANON_KEY</span> terpasang di Vercel serta skrip{' '}
+          <span className="font-mono text-[#1A241E]">supabase/migrations/001_family_tree_schema.sql</span> telah dijalankan di Supabase SQL Editor.
         </p>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 text-xs">
           <div className="rounded-lg border border-[#EAE5DC] bg-[#FAF7F0] p-4">

@@ -174,7 +174,7 @@ export function SetupNotice({ error, onRetry }: SetupNoticeProps) {
                 <pre className="whitespace-pre-wrap">{RLS_FIX_SQL}</pre>
               ) : (
                 <pre className="whitespace-pre-wrap">
-                  {`1. Tambahkan VITE_SUPABASE_ANON_KEY di file .env atau menu Secrets.\n2. Pastikan VITE_SUPABASE_URL="${SUPABASE_URL}"\n3. Jalankan skrip SQL terpadu di supabase/migrations/001_family_tree_schema.sql pada Supabase SQL Editor.`}
+                  {`1. Tambahkan environment variable di Vercel (Project Settings -> Environment Variables) atau file .env:\n   VITE_SUPABASE_URL="${SUPABASE_URL}"\n   VITE_SUPABASE_ANON_KEY="ISI_ANON_KEY_PROYEK_ANDA"\n2. Jika deploy di Vercel, lakukan Redeploy setelah menambahkan Environment Variables.\n3. Jalankan skrip SQL terpadu di supabase/migrations/001_family_tree_schema.sql pada Supabase SQL Editor.`}
                 </pre>
               )}
             </div>

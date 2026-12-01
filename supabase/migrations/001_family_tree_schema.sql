@@ -590,9 +590,12 @@ BEGIN
         'family_relationships',
         'family_marriages',
         'family_events',
+        'family_event_members',
         'family_gallery',
+        'family_gallery_members',
         'family_documents',
-        'family_settings'
+        'family_settings',
+        'family_activity_logs'
       ])
     LOOP
       IF NOT EXISTS (

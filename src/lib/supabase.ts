@@ -1,10 +1,23 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
+declare const __SUPABASE_FALLBACK_URL__: string | undefined;
+declare const __SUPABASE_FALLBACK_ANON_KEY__: string | undefined;
+
+export const VERCEL_APP_URL = 'https://silsilah-keluarga-pro-edition.vercel.app';
+
 export const SUPABASE_URL =
   (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() ||
+  (import.meta.env.NEXT_PUBLIC_SUPABASE_URL as string | undefined)?.trim() ||
+  (typeof __SUPABASE_FALLBACK_URL__ !== 'undefined' ? __SUPABASE_FALLBACK_URL__.trim() : '') ||
   'https://nmlnpxjsdfbeidwgnrnv.supabase.co';
 
-const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
+const supabaseAnonKey =
+  (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() ||
+  (import.meta.env.NEXT_PUBLIC_SUPABASE_ANON_KEY as string | undefined)?.trim() ||
+  (typeof __SUPABASE_FALLBACK_ANON_KEY__ !== 'undefined'
+    ? __SUPABASE_FALLBACK_ANON_KEY__.trim()
+    : '') ||
+  '';
 
 export const isSupabaseConfigured =
   Boolean(SUPABASE_URL) &&
@@ -17,12 +30,25 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
         persistSession: false,
         autoRefreshToken: false,
       },
+      db: {
+        schema: 'public',
+      },
+      realtime: {
+        params: {
+          eventsPerSecond: 10,
+        },
+      },
+      global: {
+        headers: {
+          'x-client-info': 'silsilah-keluarga-vercel',
+        },
+      },
     })
   : null;
 
 export function getReadableSupabaseError(err: unknown): string {
   if (!isSupabaseConfigured) {
-    return 'Konfigurasi VITE_SUPABASE_ANON_KEY belum diatur pada environment aplikasi.';
+    return 'Konfigurasi VITE_SUPABASE_ANON_KEY belum diatur pada environment aplikasi (atau Vercel Environment Variables).';
   }
 
   if (!err) return 'Terjadi kesalahan yang tidak diketahui.';
