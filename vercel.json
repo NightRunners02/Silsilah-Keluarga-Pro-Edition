@@ -3,6 +3,12 @@
   "framework": "vite",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "build": {
+    "env": {
+      "VITE_SUPABASE_URL": "https://nmlnpxjsdfbeidwgnrnv.supabase.co",
+      "VITE_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5tbG5weGpzZGZiZWlkd2ducm52Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYxMjY3ODAsImV4cCI6MjExMTcwMjc4MH0.aMaVXiwyX_aUr1p7qVbZcCzkeLWOjMxNbo3Qwx9iK64"
+    }
+  },
   "rewrites": [
     {
       "source": "/(.*)",

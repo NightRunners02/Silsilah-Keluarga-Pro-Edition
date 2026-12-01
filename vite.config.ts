@@ -8,12 +8,13 @@ export default defineConfig(({mode}) => {
   const rootDir = import.meta.dirname;
   const env = loadEnv(mode, rootDir, '');
 
-  const resolvedSupabaseUrl = (
+  const rawUrl = (
     env.VITE_SUPABASE_URL ||
     env.NEXT_PUBLIC_SUPABASE_URL ||
     env.SUPABASE_URL ||
     'https://nmlnpxjsdfbeidwgnrnv.supabase.co'
   ).trim();
+  const resolvedSupabaseUrl = rawUrl.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
 
   // Only public client-side anon key is ever passed to the browser bundle.
   const resolvedSupabaseAnonKey = (

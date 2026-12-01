@@ -5,11 +5,16 @@ declare const __SUPABASE_FALLBACK_ANON_KEY__: string | undefined;
 
 export const VERCEL_APP_URL = 'https://silsilah-keluarga-pro-edition.vercel.app';
 
-export const SUPABASE_URL =
-  (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() ||
-  (import.meta.env.NEXT_PUBLIC_SUPABASE_URL as string | undefined)?.trim() ||
-  (typeof __SUPABASE_FALLBACK_URL__ !== 'undefined' ? __SUPABASE_FALLBACK_URL__.trim() : '') ||
-  'https://nmlnpxjsdfbeidwgnrnv.supabase.co';
+function normalizeSupabaseUrl(url: string): string {
+  return url.trim().replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
+}
+
+export const SUPABASE_URL = normalizeSupabaseUrl(
+  (import.meta.env.VITE_SUPABASE_URL as string | undefined) ||
+    (import.meta.env.NEXT_PUBLIC_SUPABASE_URL as string | undefined) ||
+    (typeof __SUPABASE_FALLBACK_URL__ !== 'undefined' ? __SUPABASE_FALLBACK_URL__ : '') ||
+    'https://nmlnpxjsdfbeidwgnrnv.supabase.co'
+);
 
 const supabaseAnonKey =
   (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() ||
