@@ -164,29 +164,112 @@ CREATE TABLE IF NOT EXISTS public.family_relationships (
   family_id UUID REFERENCES public.families(id) ON DELETE CASCADE,
   person_id UUID NOT NULL REFERENCES public.family_members(id) ON DELETE CASCADE,
   related_person_id UUID NOT NULL REFERENCES public.family_members(id) ON DELETE CASCADE,
-  relationship_type TEXT NOT NULL CHECK (
-    relationship_type IN (
-      'father',
-      'mother',
-      'parent',
-      'child',
-      'husband',
-      'wife',
-      'spouse',
-      'sibling',
-      'adoptive_parent',
-      'adopted_child',
-      'guardian'
-    )
+  source_member_id UUID REFERENCES public.family_members(id) ON DELETE CASCADE,
+  target_member_id UUID REFERENCES public.family_members(id) ON DELETE CASCADE,
+  relationship_type TEXT NOT NULL,
+  relationship_side TEXT CHECK (
+    relationship_side IS NULL OR relationship_side IN ('paternal', 'maternal', 'both', 'neutral')
   ),
+  relationship_category TEXT NOT NULL DEFAULT 'biological' CHECK (
+    relationship_category IN ('biological', 'marriage', 'adoptive', 'step', 'guardian', 'foster', 'extended', 'custom')
+  ),
+  custom_label TEXT CHECK (custom_label IS NULL OR char_length(trim(custom_label)) <= 120),
+  start_date DATE,
+  end_date DATE,
   notes TEXT CHECK (notes IS NULL OR char_length(notes) <= 1000),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CONSTRAINT chk_no_self_relationship CHECK (person_id <> related_person_id),
   CONSTRAINT uq_family_relationship UNIQUE (person_id, related_person_id, relationship_type)
 );
 
 ALTER TABLE public.family_relationships ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.family_relationships ADD COLUMN IF NOT EXISTS family_id UUID REFERENCES public.families(id) ON DELETE CASCADE;
+ALTER TABLE public.family_relationships ADD COLUMN IF NOT EXISTS source_member_id UUID REFERENCES public.family_members(id) ON DELETE CASCADE;
+ALTER TABLE public.family_relationships ADD COLUMN IF NOT EXISTS target_member_id UUID REFERENCES public.family_members(id) ON DELETE CASCADE;
+ALTER TABLE public.family_relationships ADD COLUMN IF NOT EXISTS relationship_side TEXT;
+ALTER TABLE public.family_relationships ADD COLUMN IF NOT EXISTS relationship_category TEXT NOT NULL DEFAULT 'biological';
+ALTER TABLE public.family_relationships ADD COLUMN IF NOT EXISTS custom_label TEXT;
+ALTER TABLE public.family_relationships ADD COLUMN IF NOT EXISTS start_date DATE;
+ALTER TABLE public.family_relationships ADD COLUMN IF NOT EXISTS end_date DATE;
+ALTER TABLE public.family_relationships ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+-- Tingkatkan CHECK constraint relationship_type secara non-destruktif agar mendukung seluruh jenis hubungan kekerabatan
+DO $$
+DECLARE
+  rec RECORD;
+BEGIN
+  FOR rec IN
+    SELECT c.conname
+    FROM pg_constraint c
+    WHERE c.conrelid = 'public.family_relationships'::regclass
+      AND c.contype = 'c'
+      AND pg_get_constraintdef(c.oid) ILIKE '%relationship_type%'
+      AND c.conname <> 'chk_family_relationships_type_v2'
+  LOOP
+    EXECUTE format('ALTER TABLE public.family_relationships DROP CONSTRAINT IF EXISTS %I', rec.conname);
+  END LOOP;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'public.family_relationships'::regclass
+      AND conname = 'chk_family_relationships_type_v2'
+  ) THEN
+    ALTER TABLE public.family_relationships
+      ADD CONSTRAINT chk_family_relationships_type_v2 CHECK (
+        relationship_type IN (
+          'father', 'mother', 'parent', 'child', 'son', 'daughter',
+          'husband', 'wife', 'spouse',
+          'sibling', 'brother', 'sister', 'older_sibling', 'younger_sibling',
+          'paternal_uncle', 'paternal_aunt', 'maternal_uncle', 'maternal_aunt',
+          'paternal_cousin', 'maternal_cousin', 'cousin',
+          'nephew', 'niece',
+          'paternal_grandfather', 'paternal_grandmother', 'maternal_grandfather', 'maternal_grandmother', 'grandparent',
+          'grandchild', 'grandson', 'granddaughter',
+          'great_grandchild', 'great_grandson', 'great_granddaughter', 'great_grandparent',
+          'descendant_4th', 'extended_descendant',
+          'parent_in_law', 'child_in_law', 'sibling_in_law', 'in_law',
+          'step_father', 'step_mother', 'step_child', 'step_sibling',
+          'adoptive_parent', 'adoptive_father', 'adoptive_mother', 'adopted_child',
+          'foster_parent', 'foster_child', 'guardian',
+          'relative', 'distant_family', 'custom'
+        )
+      );
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'public.family_relationships'::regclass
+      AND conname = 'chk_relationship_side_v2'
+  ) THEN
+    ALTER TABLE public.family_relationships
+      ADD CONSTRAINT chk_relationship_side_v2 CHECK (
+        relationship_side IS NULL OR relationship_side IN ('paternal', 'maternal', 'both', 'neutral')
+      );
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'public.family_relationships'::regclass
+      AND conname = 'chk_relationship_category_v2'
+  ) THEN
+    ALTER TABLE public.family_relationships
+      ADD CONSTRAINT chk_relationship_category_v2 CHECK (
+        relationship_category IN ('biological', 'marriage', 'adoptive', 'step', 'guardian', 'foster', 'extended', 'custom')
+      );
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'public.family_relationships'::regclass
+      AND conname = 'chk_relationship_dates_v2'
+  ) THEN
+    ALTER TABLE public.family_relationships
+      ADD CONSTRAINT chk_relationship_dates_v2 CHECK (
+        start_date IS NULL OR end_date IS NULL OR end_date >= start_date
+      );
+  END IF;
+END $$;
 
 UPDATE public.family_relationships r
 SET family_id = COALESCE(
@@ -195,10 +278,33 @@ SET family_id = COALESCE(
 )
 WHERE r.family_id IS NULL;
 
+UPDATE public.family_relationships
+SET
+  source_member_id = COALESCE(source_member_id, person_id),
+  target_member_id = COALESCE(target_member_id, related_person_id),
+  relationship_category = CASE
+    WHEN relationship_type IN ('adoptive_parent', 'adoptive_father', 'adoptive_mother', 'adopted_child') THEN 'adoptive'
+    WHEN relationship_type IN ('foster_parent', 'foster_child') THEN 'foster'
+    WHEN relationship_type IN ('step_father', 'step_mother', 'step_child', 'step_sibling') THEN 'step'
+    WHEN relationship_type = 'guardian' THEN 'guardian'
+    WHEN relationship_type IN ('husband', 'wife', 'spouse', 'parent_in_law', 'child_in_law', 'sibling_in_law', 'in_law') THEN 'marriage'
+    WHEN relationship_type = 'custom' THEN 'custom'
+    WHEN relationship_type IN ('relative', 'distant_family', 'paternal_uncle', 'paternal_aunt', 'maternal_uncle', 'maternal_aunt', 'paternal_cousin', 'maternal_cousin', 'cousin', 'nephew', 'niece') THEN 'extended'
+    ELSE COALESCE(relationship_category, 'biological')
+  END
+WHERE source_member_id IS NULL OR target_member_id IS NULL;
+
 CREATE INDEX IF NOT EXISTS idx_rel_family_id ON public.family_relationships (family_id);
 CREATE INDEX IF NOT EXISTS idx_rel_person_id ON public.family_relationships (person_id);
 CREATE INDEX IF NOT EXISTS idx_rel_related_person_id ON public.family_relationships (related_person_id);
+CREATE INDEX IF NOT EXISTS idx_rel_source_member_id ON public.family_relationships (source_member_id);
+CREATE INDEX IF NOT EXISTS idx_rel_target_member_id ON public.family_relationships (target_member_id);
 CREATE INDEX IF NOT EXISTS idx_rel_type ON public.family_relationships (relationship_type);
+CREATE INDEX IF NOT EXISTS idx_rel_category ON public.family_relationships (relationship_category);
+
+CREATE OR REPLACE TRIGGER trg_family_relationships_updated_at
+  BEFORE UPDATE ON public.family_relationships
+  FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
 CREATE OR REPLACE FUNCTION public.prevent_relationship_cycle()
 RETURNS TRIGGER
@@ -209,9 +315,24 @@ AS $$
 DECLARE
   has_cycle BOOLEAN;
   has_dup BOOLEAN;
+  has_conflict BOOLEAN;
   f1 UUID;
   f2 UUID;
 BEGIN
+  -- Sinkronkan person_id/related_person_id dengan source_member_id/target_member_id
+  IF NEW.person_id IS NULL AND NEW.source_member_id IS NOT NULL THEN
+    NEW.person_id := NEW.source_member_id;
+  END IF;
+  IF NEW.related_person_id IS NULL AND NEW.target_member_id IS NOT NULL THEN
+    NEW.related_person_id := NEW.target_member_id;
+  END IF;
+  NEW.source_member_id := NEW.person_id;
+  NEW.target_member_id := NEW.related_person_id;
+
+  IF NEW.person_id = NEW.related_person_id THEN
+    RAISE EXCEPTION 'Anggota tidak dapat memiliki relasi dengan dirinya sendiri.';
+  END IF;
+
   SELECT family_id INTO f1 FROM public.family_members WHERE id = NEW.person_id;
   SELECT family_id INTO f2 FROM public.family_members WHERE id = NEW.related_person_id;
 
@@ -220,6 +341,37 @@ BEGIN
   END IF;
 
   NEW.family_id := f1;
+
+  IF NEW.start_date IS NOT NULL AND NEW.end_date IS NOT NULL AND NEW.end_date < NEW.start_date THEN
+    RAISE EXCEPTION 'Tanggal berakhir relasi tidak boleh lebih awal dari tanggal mulai.';
+  END IF;
+
+  -- Tetapkan relationship_side dan relationship_category baku bila belum diisi
+  IF NEW.relationship_side IS NULL THEN
+    IF NEW.relationship_type IN ('paternal_uncle', 'paternal_aunt', 'paternal_cousin', 'paternal_grandfather', 'paternal_grandmother') THEN
+      NEW.relationship_side := 'paternal';
+    ELSIF NEW.relationship_type IN ('maternal_uncle', 'maternal_aunt', 'maternal_cousin', 'maternal_grandfather', 'maternal_grandmother') THEN
+      NEW.relationship_side := 'maternal';
+    END IF;
+  END IF;
+
+  IF NEW.relationship_type IN ('adoptive_parent', 'adoptive_father', 'adoptive_mother', 'adopted_child') THEN
+    NEW.relationship_category := 'adoptive';
+  ELSIF NEW.relationship_type IN ('foster_parent', 'foster_child') THEN
+    NEW.relationship_category := 'foster';
+  ELSIF NEW.relationship_type IN ('step_father', 'step_mother', 'step_child', 'step_sibling') THEN
+    NEW.relationship_category := 'step';
+  ELSIF NEW.relationship_type = 'guardian' THEN
+    NEW.relationship_category := 'guardian';
+  ELSIF NEW.relationship_type IN ('husband', 'wife', 'spouse', 'parent_in_law', 'child_in_law', 'sibling_in_law', 'in_law') THEN
+    NEW.relationship_category := 'marriage';
+  ELSIF NEW.relationship_type = 'custom' THEN
+    NEW.relationship_category := 'custom';
+  ELSIF NEW.relationship_type IN ('relative', 'distant_family', 'paternal_uncle', 'paternal_aunt', 'maternal_uncle', 'maternal_aunt', 'paternal_cousin', 'maternal_cousin', 'cousin', 'nephew', 'niece') THEN
+    NEW.relationship_category := 'extended';
+  ELSE
+    NEW.relationship_category := COALESCE(NEW.relationship_category, 'biological');
+  END IF;
 
   -- Cegah duplikasi relasi pasangan simetris (spouse / husband / wife) di kedua arah
   IF NEW.relationship_type IN ('spouse', 'husband', 'wife') THEN
@@ -238,16 +390,32 @@ BEGIN
     IF has_dup THEN
       RAISE EXCEPTION 'Relasi pasangan antara kedua anggota ini sudah tercatat.';
     END IF;
+
+    -- Cegah pasangan langsung dengan orang tua/anak kandung sendiri
+    SELECT EXISTS (
+      SELECT 1
+      FROM public.family_relationships r
+      WHERE r.family_id = f1
+        AND r.relationship_type IN ('father', 'mother', 'parent', 'child', 'son', 'daughter')
+        AND (
+          (r.person_id = NEW.person_id AND r.related_person_id = NEW.related_person_id)
+          OR (r.person_id = NEW.related_person_id AND r.related_person_id = NEW.person_id)
+        )
+    ) INTO has_conflict;
+
+    IF has_conflict THEN
+      RAISE EXCEPTION 'Relasi pasangan ditolak: kedua anggota terhubung sebagai orang tua dan anak kandung.';
+    END IF;
   END IF;
 
   -- Cegah duplikasi relasi saudara simetris
-  IF NEW.relationship_type = 'sibling' THEN
+  IF NEW.relationship_type IN ('sibling', 'brother', 'sister', 'older_sibling', 'younger_sibling') THEN
     SELECT EXISTS (
       SELECT 1
       FROM public.family_relationships r
       WHERE r.family_id = f1
         AND r.id <> COALESCE(NEW.id, '00000000-0000-0000-0000-000000000000'::uuid)
-        AND r.relationship_type = 'sibling'
+        AND r.relationship_type IN ('sibling', 'brother', 'sister', 'older_sibling', 'younger_sibling')
         AND (
           (r.person_id = NEW.person_id AND r.related_person_id = NEW.related_person_id)
           OR (r.person_id = NEW.related_person_id AND r.related_person_id = NEW.person_id)
@@ -259,8 +427,27 @@ BEGIN
     END IF;
   END IF;
 
-  IF NEW.relationship_type IN ('father', 'mother', 'parent', 'adoptive_parent', 'guardian') THEN
-    -- Cegah duplikasi cermin orang tua <-> anak
+  -- Cegah duplikasi relasi simetris lainnya (sepupu, ipar, saudara tiri, kerabat, keluarga jauh)
+  IF NEW.relationship_type IN ('cousin', 'paternal_cousin', 'maternal_cousin', 'sibling_in_law', 'in_law', 'step_sibling', 'relative', 'distant_family') THEN
+    SELECT EXISTS (
+      SELECT 1
+      FROM public.family_relationships r
+      WHERE r.family_id = f1
+        AND r.id <> COALESCE(NEW.id, '00000000-0000-0000-0000-000000000000'::uuid)
+        AND r.relationship_type = NEW.relationship_type
+        AND (
+          (r.person_id = NEW.person_id AND r.related_person_id = NEW.related_person_id)
+          OR (r.person_id = NEW.related_person_id AND r.related_person_id = NEW.person_id)
+        )
+    ) INTO has_dup;
+
+    IF has_dup THEN
+      RAISE EXCEPTION 'Relasi kekerabatan ini sudah tercatat untuk pasangan anggota tersebut.';
+    END IF;
+  END IF;
+
+  -- Validasi hubungan biologis orang tua -> anak (tanpa mencampur wali)
+  IF NEW.relationship_type IN ('father', 'mother', 'parent') THEN
     SELECT EXISTS (
       SELECT 1
       FROM public.family_relationships r
@@ -268,14 +455,24 @@ BEGIN
         AND r.id <> COALESCE(NEW.id, '00000000-0000-0000-0000-000000000000'::uuid)
         AND (
           (r.person_id = NEW.person_id AND r.related_person_id = NEW.related_person_id
-            AND r.relationship_type IN ('father', 'mother', 'parent', 'adoptive_parent', 'guardian'))
+            AND r.relationship_type IN ('father', 'mother', 'parent'))
           OR (r.person_id = NEW.related_person_id AND r.related_person_id = NEW.person_id
-            AND r.relationship_type IN ('child', 'adopted_child'))
+            AND r.relationship_type IN ('child', 'son', 'daughter'))
         )
     ) INTO has_dup;
 
     IF has_dup THEN
-      RAISE EXCEPTION 'Hubungan orang tua dan anak antara kedua anggota ini sudah tercatat.';
+      RAISE EXCEPTION 'Hubungan orang tua dan anak kandung antara kedua anggota ini sudah tercatat.';
+    END IF;
+
+    SELECT EXISTS (
+      SELECT 1 FROM public.family_marriages m
+      WHERE m.family_id = f1
+        AND ((m.person_one_id = NEW.person_id AND m.person_two_id = NEW.related_person_id)
+          OR (m.person_one_id = NEW.related_person_id AND m.person_two_id = NEW.person_id))
+    ) INTO has_conflict;
+    IF has_conflict THEN
+      RAISE EXCEPTION 'Relasi ditolak: pasangan pernikahan tidak dapat menjadi orang tua/anak kandung satu sama lain.';
     END IF;
 
     WITH RECURSIVE ancestors AS (
@@ -283,13 +480,13 @@ BEGIN
       FROM public.family_relationships
       WHERE related_person_id = NEW.person_id
         AND family_id = NEW.family_id
-        AND relationship_type IN ('father', 'mother', 'parent', 'adoptive_parent', 'guardian')
+        AND relationship_type IN ('father', 'mother', 'parent')
       UNION
       SELECT r.person_id
       FROM public.family_relationships r
       INNER JOIN ancestors a ON r.related_person_id = a.ancestor_id
       WHERE r.family_id = NEW.family_id
-        AND r.relationship_type IN ('father', 'mother', 'parent', 'adoptive_parent', 'guardian')
+        AND r.relationship_type IN ('father', 'mother', 'parent')
     )
     SELECT EXISTS (
       SELECT 1 FROM ancestors WHERE ancestor_id = NEW.related_person_id
@@ -298,7 +495,7 @@ BEGIN
     IF has_cycle THEN
       RAISE EXCEPTION 'Relasi tidak valid: hubungan ini membentuk siklus keturunan melingkar.';
     END IF;
-  ELSIF NEW.relationship_type IN ('child', 'adopted_child') THEN
+  ELSIF NEW.relationship_type IN ('child', 'son', 'daughter') THEN
     SELECT EXISTS (
       SELECT 1
       FROM public.family_relationships r
@@ -306,14 +503,14 @@ BEGIN
         AND r.id <> COALESCE(NEW.id, '00000000-0000-0000-0000-000000000000'::uuid)
         AND (
           (r.person_id = NEW.person_id AND r.related_person_id = NEW.related_person_id
-            AND r.relationship_type IN ('child', 'adopted_child'))
+            AND r.relationship_type IN ('child', 'son', 'daughter'))
           OR (r.person_id = NEW.related_person_id AND r.related_person_id = NEW.person_id
-            AND r.relationship_type IN ('father', 'mother', 'parent', 'adoptive_parent', 'guardian'))
+            AND r.relationship_type IN ('father', 'mother', 'parent'))
         )
     ) INTO has_dup;
 
     IF has_dup THEN
-      RAISE EXCEPTION 'Hubungan orang tua dan anak antara kedua anggota ini sudah tercatat.';
+      RAISE EXCEPTION 'Hubungan orang tua dan anak kandung antara kedua anggota ini sudah tercatat.';
     END IF;
 
     WITH RECURSIVE ancestors AS (
@@ -321,13 +518,13 @@ BEGIN
       FROM public.family_relationships
       WHERE related_person_id = NEW.related_person_id
         AND family_id = NEW.family_id
-        AND relationship_type IN ('father', 'mother', 'parent', 'adoptive_parent', 'guardian')
+        AND relationship_type IN ('father', 'mother', 'parent')
       UNION
       SELECT r.person_id
       FROM public.family_relationships r
       INNER JOIN ancestors a ON r.related_person_id = a.ancestor_id
       WHERE r.family_id = NEW.family_id
-        AND r.relationship_type IN ('father', 'mother', 'parent', 'adoptive_parent', 'guardian')
+        AND r.relationship_type IN ('father', 'mother', 'parent')
     )
     SELECT EXISTS (
       SELECT 1 FROM ancestors WHERE ancestor_id = NEW.person_id
@@ -335,6 +532,23 @@ BEGIN
 
     IF has_cycle THEN
       RAISE EXCEPTION 'Relasi tidak valid: hubungan ini membentuk siklus keturunan melingkar.';
+    END IF;
+  ELSIF NEW.relationship_type IN ('adoptive_parent', 'adoptive_father', 'adoptive_mother', 'foster_parent', 'step_father', 'step_mother') THEN
+    SELECT EXISTS (
+      SELECT 1
+      FROM public.family_relationships r
+      WHERE r.family_id = f1
+        AND r.id <> COALESCE(NEW.id, '00000000-0000-0000-0000-000000000000'::uuid)
+        AND (
+          (r.person_id = NEW.person_id AND r.related_person_id = NEW.related_person_id
+            AND r.relationship_type = NEW.relationship_type)
+          OR (r.person_id = NEW.related_person_id AND r.related_person_id = NEW.person_id
+            AND r.relationship_type IN ('adopted_child', 'foster_child', 'step_child'))
+        )
+    ) INTO has_dup;
+
+    IF has_dup THEN
+      RAISE EXCEPTION 'Relasi pengasuhan atau tiri ini sudah tercatat untuk pasangan anggota tersebut.';
     END IF;
   END IF;
 
@@ -424,6 +638,99 @@ CREATE OR REPLACE TRIGGER trg_validate_marriage_family
 CREATE OR REPLACE TRIGGER trg_family_marriages_updated_at
   BEFORE UPDATE ON public.family_marriages
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+-- D2. family_guardians (Pengaturan Wali: terpisah dari garis keturunan biologis)
+CREATE TABLE IF NOT EXISTS public.family_guardians (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  family_id UUID REFERENCES public.families(id) ON DELETE CASCADE,
+  member_id UUID NOT NULL REFERENCES public.family_members(id) ON DELETE CASCADE,
+  guardian_member_id UUID NOT NULL REFERENCES public.family_members(id) ON DELETE CASCADE,
+  guardian_type TEXT NOT NULL DEFAULT 'family' CHECK (
+    guardian_type IN ('legal', 'caregiving', 'family')
+  ),
+  relationship_side TEXT CHECK (
+    relationship_side IS NULL OR relationship_side IN ('paternal', 'maternal', 'neutral')
+  ),
+  start_date DATE,
+  end_date DATE,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  notes TEXT CHECK (notes IS NULL OR char_length(notes) <= 2000),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT chk_no_self_guardian CHECK (member_id <> guardian_member_id),
+  CONSTRAINT chk_guardian_dates CHECK (start_date IS NULL OR end_date IS NULL OR end_date >= start_date),
+  CONSTRAINT uq_family_guardian UNIQUE (family_id, member_id, guardian_member_id, guardian_type)
+);
+
+ALTER TABLE public.family_guardians ENABLE ROW LEVEL SECURITY;
+
+CREATE INDEX IF NOT EXISTS idx_guardians_family_id ON public.family_guardians (family_id);
+CREATE INDEX IF NOT EXISTS idx_guardians_member_id ON public.family_guardians (member_id);
+CREATE INDEX IF NOT EXISTS idx_guardians_guardian_id ON public.family_guardians (guardian_member_id);
+
+CREATE OR REPLACE FUNCTION public.validate_family_guardian()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  f1 UUID;
+  f2 UUID;
+BEGIN
+  IF NEW.member_id = NEW.guardian_member_id THEN
+    RAISE EXCEPTION 'Anggota tidak dapat ditetapkan sebagai wali untuk dirinya sendiri.';
+  END IF;
+
+  SELECT family_id INTO f1 FROM public.family_members WHERE id = NEW.member_id;
+  SELECT family_id INTO f2 FROM public.family_members WHERE id = NEW.guardian_member_id;
+
+  IF f1 IS NULL OR f2 IS NULL OR f1 <> f2 THEN
+    RAISE EXCEPTION 'Pengaturan wali ditolak: wali dan anggota harus berasal dari pohon keluarga yang sama.';
+  END IF;
+
+  IF NEW.start_date IS NOT NULL AND NEW.end_date IS NOT NULL AND NEW.end_date < NEW.start_date THEN
+    RAISE EXCEPTION 'Tanggal berakhir perwalian tidak boleh lebih awal dari tanggal mulai.';
+  END IF;
+
+  NEW.family_id := f1;
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE TRIGGER trg_validate_family_guardian
+  BEFORE INSERT OR UPDATE ON public.family_guardians
+  FOR EACH ROW EXECUTE FUNCTION public.validate_family_guardian();
+
+CREATE OR REPLACE TRIGGER trg_family_guardians_updated_at
+  BEFORE UPDATE ON public.family_guardians
+  FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+-- Migrasikan relasi guardian lama secara aman tanpa menghapus data lama
+INSERT INTO public.family_guardians (
+  family_id,
+  member_id,
+  guardian_member_id,
+  guardian_type,
+  relationship_side,
+  start_date,
+  end_date,
+  notes
+)
+SELECT
+  r.family_id,
+  r.related_person_id,
+  r.person_id,
+  'family',
+  COALESCE(r.relationship_side, 'neutral'),
+  r.start_date,
+  r.end_date,
+  r.notes
+FROM public.family_relationships r
+WHERE r.relationship_type = 'guardian'
+  AND r.family_id IS NOT NULL
+  AND r.person_id <> r.related_person_id
+ON CONFLICT (family_id, member_id, guardian_member_id, guardian_type) DO NOTHING;
 
 -- Pastikan relasi kepala keluarga tetap konsisten dan sinkron ketika nama anggota diperbarui
 UPDATE public.families f
@@ -662,7 +969,7 @@ CREATE TABLE IF NOT EXISTS public.family_activity_logs (
   family_id UUID REFERENCES public.families(id) ON DELETE CASCADE,
   actor_name TEXT,
   action_type TEXT NOT NULL CHECK (action_type IN ('create', 'update', 'delete')),
-  entity_type TEXT NOT NULL CHECK (entity_type IN ('member', 'relationship', 'marriage', 'event', 'gallery', 'document', 'settings', 'generation', 'family', 'user')),
+  entity_type TEXT NOT NULL,
   entity_id UUID,
   description TEXT NOT NULL CHECK (char_length(trim(description)) BETWEEN 1 AND 500),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -671,6 +978,33 @@ CREATE TABLE IF NOT EXISTS public.family_activity_logs (
 ALTER TABLE public.family_activity_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.family_activity_logs ADD COLUMN IF NOT EXISTS family_id UUID REFERENCES public.families(id) ON DELETE CASCADE;
 ALTER TABLE public.family_activity_logs ADD COLUMN IF NOT EXISTS actor_name TEXT;
+
+DO $$
+DECLARE
+  rec RECORD;
+BEGIN
+  FOR rec IN
+    SELECT c.conname
+    FROM pg_constraint c
+    WHERE c.conrelid = 'public.family_activity_logs'::regclass
+      AND c.contype = 'c'
+      AND pg_get_constraintdef(c.oid) ILIKE '%entity_type%'
+      AND c.conname <> 'chk_activity_logs_entity_type_v2'
+  LOOP
+    EXECUTE format('ALTER TABLE public.family_activity_logs DROP CONSTRAINT IF EXISTS %I', rec.conname);
+  END LOOP;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'public.family_activity_logs'::regclass
+      AND conname = 'chk_activity_logs_entity_type_v2'
+  ) THEN
+    ALTER TABLE public.family_activity_logs
+      ADD CONSTRAINT chk_activity_logs_entity_type_v2 CHECK (
+        entity_type IN ('member', 'relationship', 'guardian', 'marriage', 'event', 'gallery', 'document', 'settings', 'generation', 'family', 'user')
+      );
+  END IF;
+END $$;
 
 UPDATE public.family_activity_logs
 SET family_id = (SELECT id FROM public.families ORDER BY is_default DESC, created_at ASC LIMIT 1)
@@ -1755,6 +2089,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   public.family_members,
   public.family_generations,
   public.family_relationships,
+  public.family_guardians,
   public.family_marriages,
   public.family_events,
   public.family_event_members,
@@ -1904,6 +2239,31 @@ BEGIN
     CREATE POLICY "public_delete_family_relationships" ON public.family_relationships FOR DELETE TO anon, authenticated USING (public.can_write_family(family_id));
   ELSE
     ALTER POLICY "public_delete_family_relationships" ON public.family_relationships TO anon, authenticated USING (public.can_write_family(family_id));
+  END IF;
+
+  -- family_guardians
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_guardians' AND policyname = 'rbac_select_family_guardians') THEN
+    CREATE POLICY "rbac_select_family_guardians" ON public.family_guardians FOR SELECT TO anon, authenticated USING (public.can_read_family(family_id));
+  ELSE
+    ALTER POLICY "rbac_select_family_guardians" ON public.family_guardians TO anon, authenticated USING (public.can_read_family(family_id));
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_guardians' AND policyname = 'rbac_insert_family_guardians') THEN
+    CREATE POLICY "rbac_insert_family_guardians" ON public.family_guardians FOR INSERT TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND member_id <> guardian_member_id);
+  ELSE
+    ALTER POLICY "rbac_insert_family_guardians" ON public.family_guardians TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND member_id <> guardian_member_id);
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_guardians' AND policyname = 'rbac_update_family_guardians') THEN
+    CREATE POLICY "rbac_update_family_guardians" ON public.family_guardians FOR UPDATE TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id) AND member_id <> guardian_member_id);
+  ELSE
+    ALTER POLICY "rbac_update_family_guardians" ON public.family_guardians TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id) AND member_id <> guardian_member_id);
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_guardians' AND policyname = 'rbac_delete_family_guardians') THEN
+    CREATE POLICY "rbac_delete_family_guardians" ON public.family_guardians FOR DELETE TO anon, authenticated USING (public.can_write_family(family_id));
+  ELSE
+    ALTER POLICY "rbac_delete_family_guardians" ON public.family_guardians TO anon, authenticated USING (public.can_write_family(family_id));
   END IF;
 
   -- family_marriages
@@ -2115,6 +2475,7 @@ BEGIN
         'family_members',
         'family_generations',
         'family_relationships',
+        'family_guardians',
         'family_marriages',
         'family_events',
         'family_event_members',

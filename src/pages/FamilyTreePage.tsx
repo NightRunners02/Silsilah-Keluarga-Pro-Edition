@@ -75,6 +75,18 @@ export function FamilyTreePage({
             Pasangan
           </span>
           <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block w-4 border-t-2 border-[#5E7266] dark:border-[#6F8B7B]" />
+            Biologis
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block w-4 border-t-2 border-dashed border-[#B6783A] dark:border-[#D49A5A]" />
+            Angkat / Asuh / Tiri
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block w-4 border-t-2 border-dotted border-[#2563EB] dark:border-[#60A5FA]" />
+            Wali
+          </span>
+          <span className="inline-flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-xs bg-[#7E7A72]" />
             Wafat
           </span>

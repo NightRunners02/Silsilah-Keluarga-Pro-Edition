@@ -1,5 +1,10 @@
 import type { Edge, Node } from '@xyflow/react';
-import type { FamilyMarriage, FamilyMember, TreeViewMode } from '../types/family';
+import type {
+  FamilyMarriage,
+  FamilyMember,
+  RelativeRelationItem,
+  TreeViewMode,
+} from '../types/family';
 import { marriageStatusLabel } from './formatters';
 import {
   getGenerationLabel,
@@ -7,6 +12,7 @@ import {
   getMemberMaritalStatusKey,
   type KinshipGraph,
 } from './kinship';
+import { getRelationshipLabel, GUARDIAN_TYPE_META } from './relationshipCatalog';
 
 export type TreeMaritalStatus =
   | 'married'
@@ -29,6 +35,8 @@ export interface FamilyNodeData extends Record<string, unknown> {
   hasChildren: boolean;
   childrenCount: number;
   spousesCount: number;
+  guardiansCount: number;
+  relationToSelected?: RelativeRelationItem | null;
   onOpenInfo: (memberId: string) => void;
   onToggleCollapse: (memberId: string) => void;
 }
@@ -40,7 +48,9 @@ export interface MarriageHubNodeData extends Record<string, unknown> {
   isDimmed: boolean;
 }
 
-export type TreeFlowNode = Node<FamilyNodeData, 'familyNode'> | Node<MarriageHubNodeData, 'marriageHub'>;
+export type TreeFlowNode =
+  | Node<FamilyNodeData, 'familyNode'>
+  | Node<MarriageHubNodeData, 'marriageHub'>;
 
 export interface TreeLayoutOptions {
   members: FamilyMember[];
@@ -52,6 +62,7 @@ export interface TreeLayoutOptions {
   headMemberId?: string | null;
   generationFilter: number | 'all';
   collapsedIds: Set<string>;
+  showGuardianAndCareLinks?: boolean;
   customLabels?: Record<string, string>;
   isDark?: boolean;
   onOpenInfo: (memberId: string) => void;
@@ -59,10 +70,10 @@ export interface TreeLayoutOptions {
 }
 
 export const TREE_NODE_WIDTH = 264;
-export const TREE_NODE_HEIGHT = 136;
-const H_GAP = 72;
-const SPOUSE_GAP = 104;
-const V_GAP = 148;
+export const TREE_NODE_HEIGHT = 138;
+const H_GAP = 76;
+const SPOUSE_GAP = 108;
+const V_GAP = 160;
 const HUB_SIZE = 22;
 
 interface CoupleUnit {
@@ -87,6 +98,7 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
     headMemberId = null,
     generationFilter,
     collapsedIds,
+    showGuardianAndCareLinks = true,
     customLabels,
     isDark = false,
     onOpenInfo,
@@ -112,7 +124,7 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
     const kinship = getMemberKinship(activeFocusId, graph, customLabels);
     for (const a of kinship?.ancestors || []) candidateIds.add(a.id);
     for (const id of Array.from(candidateIds)) {
-      for (const p of graph.parentsOf.get(id) || []) candidateIds.add(p);
+      for (const p of graph.bioParentsOf.get(id) || []) candidateIds.add(p);
     }
   } else if (viewMode === 'descendants' && activeFocusId) {
     candidateIds.add(activeFocusId);
@@ -127,9 +139,10 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
   } else if (viewMode === 'couple' && activeFocusId) {
     candidateIds.add(activeFocusId);
     const kinship = getMemberKinship(activeFocusId, graph, customLabels);
-    for (const p of kinship?.parents || []) candidateIds.add(p.id);
+    for (const p of kinship?.biologicalParents || []) candidateIds.add(p.id);
     for (const s of kinship?.spouses || []) candidateIds.add(s.member.id);
     for (const c of kinship?.children || []) candidateIds.add(c.id);
+    for (const g of kinship?.guardians || []) candidateIds.add(g.id);
   } else {
     for (const m of members) candidateIds.add(m.id);
   }
@@ -148,11 +161,11 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
     const hiddenByCollapse = new Set<string>();
     for (const collapsedId of collapsedIds) {
       if (!candidateIds.has(collapsedId)) continue;
-      const queue = [...(graph.childrenOf.get(collapsedId) || [])];
+      const queue = [...(graph.bioChildrenOf.get(collapsedId) || [])];
       while (queue.length > 0) {
         const cid = queue.shift()!;
         if (hiddenByCollapse.has(cid)) continue;
-        const visibleParents = Array.from(graph.parentsOf.get(cid) || []).filter((p) =>
+        const visibleParents = Array.from(graph.bioParentsOf.get(cid) || []).filter((p) =>
           candidateIds.has(p)
         );
         const allParentsBlocked = visibleParents.every(
@@ -160,7 +173,7 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
         );
         if (allParentsBlocked) {
           hiddenByCollapse.add(cid);
-          for (const gc of graph.childrenOf.get(cid) || []) queue.push(gc);
+          for (const gc of graph.bioChildrenOf.get(cid) || []) queue.push(gc);
         }
       }
     }
@@ -169,17 +182,30 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
     }
   }
 
+  const selectedKinship =
+    selectedMemberId && candidateIds.has(selectedMemberId)
+      ? getMemberKinship(selectedMemberId, graph, customLabels)
+      : null;
+
   const highlightedIds = new Set<string>();
   const highlightedEdgeKeys = new Set<string>();
   if (selectedMemberId && candidateIds.has(selectedMemberId)) {
     highlightedIds.add(selectedMemberId);
-    for (const p of graph.parentsOf.get(selectedMemberId) || []) {
+    if (selectedKinship) {
+      for (const relId of selectedKinship.relationByMemberId.keys()) {
+        if (candidateIds.has(relId)) {
+          highlightedIds.add(relId);
+        }
+      }
+    }
+
+    for (const p of graph.bioParentsOf.get(selectedMemberId) || []) {
       if (candidateIds.has(p)) {
         highlightedIds.add(p);
         highlightedEdgeKeys.add(`parent:${p}->${selectedMemberId}`);
       }
     }
-    for (const c of graph.childrenOf.get(selectedMemberId) || []) {
+    for (const c of graph.bioChildrenOf.get(selectedMemberId) || []) {
       if (candidateIds.has(c)) {
         highlightedIds.add(c);
         highlightedEdgeKeys.add(`parent:${selectedMemberId}->${c}`);
@@ -192,9 +218,21 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
         highlightedEdgeKeys.add(`spouse:${pairKey}`);
       }
     }
+    for (const g of graph.guardiansOf.get(selectedMemberId) || []) {
+      if (candidateIds.has(g)) {
+        highlightedIds.add(g);
+        highlightedEdgeKeys.add(`guardian:${g}->${selectedMemberId}`);
+      }
+    }
+    for (const w of graph.wardsOf.get(selectedMemberId) || []) {
+      if (candidateIds.has(w)) {
+        highlightedIds.add(w);
+        highlightedEdgeKeys.add(`guardian:${selectedMemberId}->${w}`);
+      }
+    }
   }
 
-  // Group candidate members by generation layer
+  // Group candidate members by biological generation layer
   const layers = new Map<number, FamilyMember[]>();
   for (const id of candidateIds) {
     const member = graph.membersMap.get(id);
@@ -206,7 +244,7 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
 
   const sortedGenKeys = Array.from(layers.keys()).sort((a, b) => a - b);
 
-  // Build CoupleUnits per layer, ordering male left & female right when appropriate
+  // Build CoupleUnits per layer, ordering male left & female right
   const layerUnits = new Map<number, CoupleUnit[]>();
   const unitOfMember = new Map<string, CoupleUnit>();
 
@@ -216,8 +254,8 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
     const units: CoupleUnit[] = [];
 
     const sorted = [...layerMembers].sort((a, b) => {
-      const aParents = graph.parentsOf.get(a.id)?.size || 0;
-      const bParents = graph.parentsOf.get(b.id)?.size || 0;
+      const aParents = graph.bioParentsOf.get(a.id)?.size || 0;
+      const bParents = graph.bioParentsOf.get(b.id)?.size || 0;
       if (aParents !== bParents) return bParents - aParents;
       return (a.birth_date || '9999').localeCompare(b.birth_date || '9999');
     });
@@ -237,7 +275,6 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
         }
       }
 
-      // Consistent pair ordering: if 2 spouses of male/female, place male on left, female on right
       if (unitMembers.length === 2) {
         const [a, b] = unitMembers;
         if (a.gender === 'female' && b.gender === 'male') {
@@ -268,7 +305,7 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
     layerUnits.set(genKey, units);
   });
 
-  // Map each child unit to its primary parent unit in an upper layer
+  // Map each child unit to its primary biological parent unit (fallback to adoptive/foster/step only if no bio parent)
   const childUnitsOfParentUnit = new Map<string, CoupleUnit[]>();
   const parentUnitOfChildUnit = new Map<string, CoupleUnit>();
 
@@ -277,7 +314,7 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
     for (const unit of layerUnits.get(genKey) || []) {
       let chosenParentUnit: CoupleUnit | null = null;
       for (const member of unit.members) {
-        for (const pId of graph.parentsOf.get(member.id) || []) {
+        for (const pId of graph.bioParentsOf.get(member.id) || []) {
           const pu = unitOfMember.get(pId);
           if (pu && pu.y < unit.y) {
             chosenParentUnit = pu;
@@ -286,6 +323,26 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
         }
         if (chosenParentUnit) break;
       }
+
+      // Fallback only for layout positioning of disconnected adoptive/foster/step children
+      if (!chosenParentUnit) {
+        for (const member of unit.members) {
+          const careParents = [
+            ...(graph.adoptiveParentsOf.get(member.id) || []),
+            ...(graph.fosterParentsOf.get(member.id) || []),
+            ...(graph.stepParentsOf.get(member.id) || []),
+          ];
+          for (const cpId of careParents) {
+            const pu = unitOfMember.get(cpId);
+            if (pu && pu.y < unit.y) {
+              chosenParentUnit = pu;
+              break;
+            }
+          }
+          if (chosenParentUnit) break;
+        }
+      }
+
       if (chosenParentUnit) {
         parentUnitOfChildUnit.set(unit.id, chosenParentUnit);
         if (!childUnitsOfParentUnit.has(chosenParentUnit.id)) {
@@ -296,7 +353,7 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
     }
   }
 
-  // Bottom-up subtree width computation so large sibling branches reserve space cleanly
+  // Bottom-up subtree width computation
   for (let i = sortedGenKeys.length - 1; i >= 0; i -= 1) {
     const units = layerUnits.get(sortedGenKeys[i]) || [];
     for (const unit of units) {
@@ -327,7 +384,6 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
         cursor += unit.subtreeWidth + H_GAP;
       }
     } else {
-      // Determine desired center X for each unit from its parent unit(s)
       const desiredMap = new Map<string, number>();
       const fallbackStart = 1_000_000;
       let fallbackIdx = 0;
@@ -363,7 +419,6 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
         );
       });
 
-      // Place each unit near its desired X, resolving any left collisions cleanly
       let minAllowedX = -Infinity;
       for (const unit of units) {
         const desiredCenter = desiredMap.get(unit.id);
@@ -388,7 +443,7 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
     }
   });
 
-  // Gentle bottom-up parent centering pass within collision-safe bounds
+  // Gentle bottom-up parent centering pass
   for (let i = sortedGenKeys.length - 2; i >= 0; i -= 1) {
     const units = layerUnits.get(sortedGenKeys[i]) || [];
     for (let uIdx = 0; uIdx < units.length; uIdx += 1) {
@@ -415,7 +470,7 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
     }
   }
 
-  // Center entire tree horizontally around x = 0 for clean initial viewport framing
+  // Center entire tree horizontally
   let globalMinX = Infinity;
   let globalMaxX = -Infinity;
   for (const [id, pos] of positions.entries()) {
@@ -439,8 +494,13 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
     if (!member) continue;
     const pos = positions.get(id) || { x: 0, y: 0 };
     const gen = graph.generations.get(id) ?? null;
-    const childrenCount = graph.childrenOf.get(id)?.size || 0;
+    const childrenCount = graph.bioChildrenOf.get(id)?.size || 0;
     const spousesCount = graph.spousesOf.get(id)?.size || 0;
+    const guardiansCount = graph.guardiansOf.get(id)?.size || 0;
+    const relationToSelected =
+      selectedMemberId && selectedMemberId !== id
+        ? selectedKinship?.relationByMemberId.get(id) || null
+        : null;
 
     nodes.push({
       id,
@@ -459,20 +519,18 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
         hasChildren: childrenCount > 0,
         childrenCount,
         spousesCount,
+        guardiansCount,
+        relationToSelected,
         onOpenInfo,
         onToggleCollapse,
       },
     });
   }
 
-  // Detect eligible couple hubs (both spouses visible on the exact same row and sharing >= 1 visible child)
+  // 1. Marriage Hubs & Spouse Connectors
   const edges: Edge[] = [];
   const seenSpousePairs = new Set<string>();
-  const coupleHubByPair = new Map<
-    string,
-    { hubId: string; leftId: string; rightId: string; status: TreeMaritalStatus }
-  >();
-  const handledChildViaHub = new Set<string>(); // `${parentId}->${childId}`
+  const handledChildViaHub = new Set<string>();
 
   for (const memberId of candidateIds) {
     for (const spouseId of graph.spousesOf.get(memberId) || []) {
@@ -500,9 +558,9 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
         ? marriage.marriage_status
         : 'recorded_partner';
 
-      // Shared biological/adoptive/recorded children visible in tree
-      const childrenA = graph.childrenOf.get(leftId) || new Set<string>();
-      const childrenB = graph.childrenOf.get(rightId) || new Set<string>();
+      // Shared BIOLOGICAL children visible in tree
+      const childrenA = graph.bioChildrenOf.get(leftId) || new Set<string>();
+      const childrenB = graph.bioChildrenOf.get(rightId) || new Set<string>();
       const sharedChildren = Array.from(childrenA).filter(
         (cid) => candidateIds.has(cid) && childrenB.has(cid)
       );
@@ -532,8 +590,6 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
         const hubId = `hub:${pairKey}`;
         const hubX = leftPos.x + TREE_NODE_WIDTH + SPOUSE_GAP / 2 - HUB_SIZE / 2;
         const hubY = leftPos.y + TREE_NODE_HEIGHT / 2 - HUB_SIZE / 2;
-
-        coupleHubByPair.set(pairKey, { hubId, leftId, rightId, status: coupleStatus });
 
         nodes.push({
           id: hubId,
@@ -588,12 +644,6 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
             highlightedEdgeKeys.has(`parent:${leftId}->${childId}`) ||
             highlightedEdgeKeys.has(`parent:${rightId}->${childId}`);
 
-          const isAdoptiveOrGuardian =
-            graph.adoptiveParentsOf.get(childId)?.has(leftId) ||
-            graph.adoptiveParentsOf.get(childId)?.has(rightId) ||
-            graph.guardiansOf.get(childId)?.has(leftId) ||
-            graph.guardiansOf.get(childId)?.has(rightId);
-
           edges.push({
             id: `hub:${pairKey}->${childId}`,
             source: hubId,
@@ -607,19 +657,15 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
                 ? isDark
                   ? '#7AC49A'
                   : '#1B3B2B'
-                : isAdoptiveOrGuardian
-                ? '#B69270'
                 : isDark
                 ? '#6F8B7B'
                 : '#5E7266',
-              strokeWidth: isChildHighlighted ? 2.8 : 1.8,
-              strokeDasharray: isAdoptiveOrGuardian ? '6 4' : undefined,
-              opacity: hasSelected && !isChildHighlighted ? 0.22 : 1,
+              strokeWidth: isChildHighlighted ? 2.8 : 1.85,
+              opacity: hasSelected && !isChildHighlighted ? 0.2 : 1,
             },
           });
         }
       } else {
-        // Direct horizontal spouse connector with spacious pill label
         edges.push({
           id: spouseEdgeKey,
           source: leftId,
@@ -659,15 +705,12 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
     }
   }
 
-  // Single-parent or non-hub parent-child links
+  // 2. Biological Single-Parent or Non-Hub Parent-Child Edges (Solid Forest Green)
   for (const childId of candidateIds) {
-    for (const parentId of graph.parentsOf.get(childId) || []) {
+    for (const parentId of graph.bioParentsOf.get(childId) || []) {
       if (!candidateIds.has(parentId)) continue;
       if (handledChildViaHub.has(`${parentId}->${childId}`)) continue;
 
-      const isAdoptiveOrGuardian =
-        graph.adoptiveParentsOf.get(childId)?.has(parentId) ||
-        graph.guardiansOf.get(childId)?.has(parentId);
       const edgeKey = `parent:${parentId}->${childId}`;
       const isHighlighted = highlightedEdgeKeys.has(edgeKey);
 
@@ -684,14 +727,185 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
             ? isDark
               ? '#7AC49A'
               : '#1B3B2B'
-            : isAdoptiveOrGuardian
-            ? '#B69270'
             : isDark
             ? '#6F8B7B'
             : '#5E7266',
-          strokeWidth: isHighlighted ? 2.8 : 1.8,
-          strokeDasharray: isAdoptiveOrGuardian ? '6 4' : undefined,
-          opacity: hasSelected && !isHighlighted ? 0.22 : 1,
+          strokeWidth: isHighlighted ? 2.8 : 1.85,
+          opacity: hasSelected && !isHighlighted ? 0.2 : 1,
+        },
+      });
+    }
+  }
+
+  // 3. Caregiving / Adoptive / Foster / Step Edges (Dashed Amber-Terracotta)
+  if (showGuardianAndCareLinks) {
+    const seenCareEdges = new Set<string>();
+    const addCareEdge = (
+      parentId: string,
+      childId: string,
+      kindLabel: string,
+      edgeTypePrefix: string
+    ) => {
+      if (!candidateIds.has(parentId) || !candidateIds.has(childId)) return;
+      const key = `${edgeTypePrefix}:${parentId}->${childId}`;
+      if (seenCareEdges.has(key)) return;
+      seenCareEdges.add(key);
+
+      const isHighlighted =
+        selectedMemberId === parentId || selectedMemberId === childId;
+
+      edges.push({
+        id: key,
+        source: parentId,
+        target: childId,
+        sourceHandle: 'bottom',
+        targetHandle: 'left',
+        type: 'smoothstep',
+        animated: isHighlighted,
+        style: {
+          stroke: isHighlighted ? '#D97706' : isDark ? '#D49A5A' : '#B6783A',
+          strokeWidth: isHighlighted ? 2.5 : 1.7,
+          strokeDasharray: '6 4',
+          opacity: hasSelected && !isHighlighted ? 0.2 : 0.92,
+        },
+        label: isHighlighted ? kindLabel : undefined,
+        labelStyle: {
+          fontSize: 9.5,
+          fontWeight: 600,
+          fill: isDark ? '#F5C78E' : '#8A5316',
+        },
+        labelBgPadding: [5, 2],
+        labelBgBorderRadius: 5,
+        labelBgStyle: {
+          fill: isDark ? '#1D251F' : '#FFFBF2',
+          stroke: isDark ? '#5C4422' : '#E7CFA7',
+          strokeWidth: 1,
+          fillOpacity: 0.96,
+        },
+      });
+    };
+
+    for (const childId of candidateIds) {
+      for (const apId of graph.adoptiveParentsOf.get(childId) || []) {
+        addCareEdge(apId, childId, 'Orang Tua / Anak Angkat', 'adoptive');
+      }
+      for (const fpId of graph.fosterParentsOf.get(childId) || []) {
+        addCareEdge(fpId, childId, 'Orang Tua / Anak Asuh', 'foster');
+      }
+      for (const spId of graph.stepParentsOf.get(childId) || []) {
+        addCareEdge(spId, childId, 'Keluarga Tiri', 'step');
+      }
+    }
+
+    // 4. Guardian Edges (Dotted Slate-Blue, distinctly separated from biological descent)
+    const activeGuardiansInCanvas = graph.guardianRecords.filter(
+      (g) => candidateIds.has(g.member_id) && candidateIds.has(g.guardian_member_id)
+    );
+    const alwaysShowGuardianLabel = activeGuardiansInCanvas.length <= 5;
+
+    for (const g of activeGuardiansInCanvas) {
+      const typeMeta = GUARDIAN_TYPE_META[g.guardian_type] || GUARDIAN_TYPE_META.family;
+      const edgeKey = `guardian:${g.guardian_member_id}->${g.member_id}:${g.id}`;
+      const isHighlighted =
+        selectedMemberId === g.member_id || selectedMemberId === g.guardian_member_id;
+
+      edges.push({
+        id: edgeKey,
+        source: g.guardian_member_id,
+        target: g.member_id,
+        sourceHandle: 'bottom',
+        targetHandle: 'left',
+        type: 'smoothstep',
+        animated: isHighlighted,
+        style: {
+          stroke: isHighlighted
+            ? isDark
+              ? '#60A5FA'
+              : '#1D4ED8'
+            : g.is_active
+            ? isDark
+              ? '#5B9AE8'
+              : '#2563EB'
+            : isDark
+            ? '#64748B'
+            : '#94A3B8',
+          strokeWidth: isHighlighted ? 2.5 : 1.75,
+          strokeDasharray: '2 4',
+          opacity: hasSelected && !isHighlighted ? 0.18 : g.is_active ? 0.95 : 0.55,
+        },
+        label: isHighlighted || alwaysShowGuardianLabel ? typeMeta.shortLabel : undefined,
+        labelStyle: {
+          fontSize: 9.5,
+          fontWeight: 600,
+          fill: isDark ? '#93C5FD' : '#1E40AF',
+        },
+        labelBgPadding: [5, 2],
+        labelBgBorderRadius: 5,
+        labelBgStyle: {
+          fill: isDark ? '#142233' : '#EFF6FF',
+          stroke: isDark ? '#2C4E73' : '#BFDBFE',
+          strokeWidth: 1,
+          fillOpacity: 0.97,
+        },
+      });
+    }
+  }
+
+  // 5. Focused Extended / Custom Relationships (rendered cleanly only for the selected member)
+  if (selectedMemberId && candidateIds.has(selectedMemberId)) {
+    const renderedManualPairs = new Set<string>();
+    for (const rel of graph.relationships) {
+      const src = rel.source_member_id || rel.person_id;
+      const tgt = rel.target_member_id || rel.related_person_id;
+      if (src !== selectedMemberId && tgt !== selectedMemberId) continue;
+      if (!candidateIds.has(src) || !candidateIds.has(tgt)) continue;
+      if (
+        rel.relationship_category === 'biological' ||
+        rel.relationship_category === 'marriage' ||
+        rel.relationship_category === 'adoptive' ||
+        rel.relationship_category === 'foster' ||
+        rel.relationship_category === 'step' ||
+        rel.relationship_category === 'guardian'
+      ) {
+        continue;
+      }
+
+      const pairKey = [src, tgt].sort().join('--');
+      if (renderedManualPairs.has(pairKey)) continue;
+      renderedManualPairs.add(pairKey);
+
+      const lbl = getRelationshipLabel(
+        rel.relationship_type,
+        rel.custom_label,
+        rel.relationship_side
+      );
+
+      edges.push({
+        id: `ext:${rel.id}`,
+        source: src,
+        target: tgt,
+        sourceHandle: 'bottom',
+        targetHandle: 'left',
+        type: 'smoothstep',
+        animated: true,
+        style: {
+          stroke: isDark ? '#C084FC' : '#7E22CE',
+          strokeWidth: 2,
+          strokeDasharray: '4 4',
+        },
+        label: lbl,
+        labelStyle: {
+          fontSize: 9.5,
+          fontWeight: 600,
+          fill: isDark ? '#E9D5FF' : '#6B21A8',
+        },
+        labelBgPadding: [5, 2],
+        labelBgBorderRadius: 5,
+        labelBgStyle: {
+          fill: isDark ? '#251733' : '#FAF5FF',
+          stroke: isDark ? '#58327A' : '#E9D5FF',
+          strokeWidth: 1,
+          fillOpacity: 0.96,
         },
       });
     }

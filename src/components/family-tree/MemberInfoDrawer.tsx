@@ -835,13 +835,13 @@ export function MemberInfoDrawer({
 
               <section className="space-y-3 border-t border-[#ECE7DD] pt-4 dark:border-[#24362C]">
                 <h3 className="text-xs font-semibold tracking-wide text-[#7A5C43] dark:text-[#D1AA89]">
-                  Informasi Keluarga (Klik Nama untuk Menelusuri)
+                  Informasi Kekerabatan & Wali (Klik Nama untuk Menelusuri)
                 </h3>
 
-                <div className="space-y-2.5 text-xs">
+                <div className="space-y-3 text-xs">
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <p className="mb-1 text-[#6D7B72] dark:text-[#92A69B]">Ayah</p>
+                      <p className="mb-1 text-[#6D7B72] dark:text-[#92A69B]">Ayah Biologis</p>
                       {kinship.father ? (
                         renderRelativeButton(kinship.father)
                       ) : (
@@ -849,7 +849,7 @@ export function MemberInfoDrawer({
                       )}
                     </div>
                     <div>
-                      <p className="mb-1 text-[#6D7B72] dark:text-[#92A69B]">Ibu</p>
+                      <p className="mb-1 text-[#6D7B72] dark:text-[#92A69B]">Ibu Biologis</p>
                       {kinship.mother ? (
                         renderRelativeButton(kinship.mother)
                       ) : (
@@ -888,7 +888,12 @@ export function MemberInfoDrawer({
                     </p>
                     {kinship.children.length > 0 ? (
                       <div className="flex flex-wrap gap-1.5">
-                        {kinship.children.map((c) => renderRelativeButton(c))}
+                        {kinship.children.map((c) =>
+                          renderRelativeButton(
+                            c,
+                            c.gender === 'male' ? 'Lk' : c.gender === 'female' ? 'Pr' : undefined
+                          )
+                        )}
                       </div>
                     ) : (
                       <span className="text-[#7A877F]">Belum ada anak tercatat</span>
@@ -897,33 +902,209 @@ export function MemberInfoDrawer({
 
                   <div>
                     <p className="mb-1 text-[#6D7B72] tabular-nums dark:text-[#92A69B]">
-                      Saudara Kandung ({kinship.siblings.length})
+                      Saudara ({kinship.siblings.length})
                     </p>
                     {kinship.siblings.length > 0 ? (
                       <div className="flex flex-wrap gap-1.5">
-                        {kinship.siblings.map((s) => renderRelativeButton(s))}
+                        {kinship.siblings.map((s) => {
+                          const isOlder = kinship.olderSiblings.some((o) => o.id === s.id);
+                          const isYounger = kinship.youngerSiblings.some((y) => y.id === s.id);
+                          const sub = isOlder
+                            ? 'Kakak'
+                            : isYounger
+                            ? 'Adik'
+                            : s.gender === 'male'
+                            ? 'Lk'
+                            : s.gender === 'female'
+                            ? 'Pr'
+                            : undefined;
+                          return renderRelativeButton(s, sub);
+                        })}
                       </div>
                     ) : (
                       <span className="text-[#7A877F]">Belum ada saudara kandung</span>
                     )}
                   </div>
 
-                  {kinship.grandparents.length > 0 && (
-                    <div>
-                      <p className="mb-1 text-[#6D7B72] dark:text-[#92A69B]">Kakek & Nenek</p>
+                  {(kinship.paternalGrandparents.length > 0 ||
+                    kinship.maternalGrandparents.length > 0 ||
+                    kinship.grandparents.length > 0 ||
+                    kinship.greatGrandparents.length > 0) && (
+                    <div className="space-y-2 border-t border-[#F0ECE3] pt-2.5 dark:border-[#24362C]">
+                      <p className="text-[11px] font-semibold text-[#526058] dark:text-[#9CB0A4]">
+                        Kakek, Nenek & Buyut
+                      </p>
                       <div className="flex flex-wrap gap-1.5">
-                        {kinship.grandparents.map((gp) => renderRelativeButton(gp))}
+                        {kinship.paternalGrandparents.map((gp) =>
+                          renderRelativeButton(
+                            gp,
+                            gp.gender === 'female' ? 'Nenek · Pihak Ayah' : 'Kakek · Pihak Ayah'
+                          )
+                        )}
+                        {kinship.maternalGrandparents.map((gp) =>
+                          renderRelativeButton(
+                            gp,
+                            gp.gender === 'female' ? 'Nenek · Pihak Ibu' : 'Kakek · Pihak Ibu'
+                          )
+                        )}
+                        {kinship.grandparents
+                          .filter(
+                            (gp) =>
+                              !kinship.paternalGrandparents.some((p) => p.id === gp.id) &&
+                              !kinship.maternalGrandparents.some((m) => m.id === gp.id)
+                          )
+                          .map((gp) =>
+                            renderRelativeButton(gp, gp.gender === 'female' ? 'Nenek' : 'Kakek')
+                          )}
+                        {kinship.greatGrandparents.map((ggp) => renderRelativeButton(ggp, 'Buyut'))}
                       </div>
                     </div>
                   )}
 
-                  {kinship.grandchildren.length > 0 && (
-                    <div>
-                      <p className="mb-1 text-[#6D7B72] tabular-nums dark:text-[#92A69B]">
-                        Cucu ({kinship.grandchildren.length})
+                  {(kinship.paternalUnclesAunts.length > 0 ||
+                    kinship.maternalUnclesAunts.length > 0) && (
+                    <div className="space-y-1.5 border-t border-[#F0ECE3] pt-2.5 dark:border-[#24362C]">
+                      <p className="text-[11px] font-semibold text-[#526058] dark:text-[#9CB0A4]">
+                        Paman & Bibi
                       </p>
                       <div className="flex flex-wrap gap-1.5">
-                        {kinship.grandchildren.map((gc) => renderRelativeButton(gc))}
+                        {kinship.paternalUnclesAunts.map((item) =>
+                          renderRelativeButton(item.member, item.label)
+                        )}
+                        {kinship.maternalUnclesAunts.map((item) =>
+                          renderRelativeButton(item.member, item.label)
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {(kinship.paternalCousins.length > 0 ||
+                    kinship.maternalCousins.length > 0 ||
+                    kinship.nephewsNieces.length > 0) && (
+                    <div className="space-y-1.5 border-t border-[#F0ECE3] pt-2.5 dark:border-[#24362C]">
+                      <p className="text-[11px] font-semibold text-[#526058] dark:text-[#9CB0A4]">
+                        Sepupu & Keponakan
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {kinship.paternalCousins.map((item) =>
+                          renderRelativeButton(item.member, item.label)
+                        )}
+                        {kinship.maternalCousins.map((item) =>
+                          renderRelativeButton(item.member, item.label)
+                        )}
+                        {kinship.nephewsNieces.map((item) =>
+                          renderRelativeButton(item.member, item.label)
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {(kinship.grandchildren.length > 0 ||
+                    kinship.greatGrandchildren.length > 0 ||
+                    kinship.fourthGenDescendants.length > 0 ||
+                    kinship.furtherDescendants.length > 0) && (
+                    <div className="space-y-1.5 border-t border-[#F0ECE3] pt-2.5 dark:border-[#24362C]">
+                      <p className="text-[11px] font-semibold text-[#526058] dark:text-[#9CB0A4]">
+                        Cucu, Cicit, Piut & Keturunan Lanjutan
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {kinship.grandchildren.map((gc) =>
+                          renderRelativeButton(
+                            gc,
+                            gc.gender === 'male'
+                              ? 'Cucu Lk'
+                              : gc.gender === 'female'
+                              ? 'Cucu Pr'
+                              : 'Cucu'
+                          )
+                        )}
+                        {kinship.greatGrandchildren.map((ggc) =>
+                          renderRelativeButton(
+                            ggc,
+                            ggc.gender === 'male'
+                              ? 'Cicit Lk'
+                              : ggc.gender === 'female'
+                              ? 'Cicit Pr'
+                              : 'Cicit'
+                          )
+                        )}
+                        {kinship.fourthGenDescendants.map((g4) => renderRelativeButton(g4, 'Piut'))}
+                        {kinship.furtherDescendants.map((fd) =>
+                          renderRelativeButton(fd.member, fd.label)
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {(kinship.inLaws.length > 0 || kinship.stepRelations.length > 0) && (
+                    <div className="space-y-1.5 border-t border-[#F0ECE3] pt-2.5 dark:border-[#24362C]">
+                      <p className="text-[11px] font-semibold text-[#526058] dark:text-[#9CB0A4]">
+                        Hubungan Pernikahan & Keluarga Tiri
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {kinship.inLaws.map((item) =>
+                          renderRelativeButton(item.member, item.label)
+                        )}
+                        {kinship.stepRelations.map((item) =>
+                          renderRelativeButton(item.member, item.label)
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {(kinship.guardianRelations.length > 0 ||
+                    kinship.wards.length > 0 ||
+                    kinship.caregivingRelations.length > 0) && (
+                    <div className="space-y-2 rounded-xl border border-[#CFE0F5] bg-[#F4F8FE] p-3 dark:border-[#294361] dark:bg-[#14202E]">
+                      <p className="text-[11px] font-semibold text-[#1D4E89] dark:text-[#93C5FD]">
+                        Pengaturan Wali & Pengasuhan (Non-Biologis)
+                      </p>
+                      {kinship.guardianRelations.length > 0 && (
+                        <div className="space-y-1">
+                          <p className="text-[10.5px] font-medium text-[#475569] dark:text-[#94A3B8]">
+                            Wali yang Menjaga:
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {kinship.guardianRelations.map((gr) =>
+                              renderRelativeButton(gr.member, gr.label)
+                            )}
+                          </div>
+                        </div>
+                      )}
+                      {kinship.wards.length > 0 && (
+                        <div className="space-y-1">
+                          <p className="text-[10.5px] font-medium text-[#475569] dark:text-[#94A3B8]">
+                            Dalam Perwalian:
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {kinship.wards.map((w) => renderRelativeButton(w.member, w.label))}
+                          </div>
+                        </div>
+                      )}
+                      {kinship.caregivingRelations.length > 0 && (
+                        <div className="space-y-1">
+                          <p className="text-[10.5px] font-medium text-[#475569] dark:text-[#94A3B8]">
+                            Keluarga Angkat & Asuh:
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {kinship.caregivingRelations.map((c) =>
+                              renderRelativeButton(c.member, c.label)
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {kinship.otherRelations.length > 0 && (
+                    <div className="space-y-1.5 border-t border-[#F0ECE3] pt-2.5 dark:border-[#24362C]">
+                      <p className="text-[11px] font-semibold text-[#526058] dark:text-[#9CB0A4]">
+                        Kerabat & Hubungan Khusus
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {kinship.otherRelations.map((item) =>
+                          renderRelativeButton(item.member, item.label)
+                        )}
                       </div>
                     </div>
                   )}

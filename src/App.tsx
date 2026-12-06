@@ -48,6 +48,7 @@ export default function App() {
     members,
     generations,
     relationships,
+    guardians,
     marriages,
     events,
     gallery,
@@ -317,6 +318,7 @@ export default function App() {
               canEdit={canEditFamily}
               members={members}
               relationships={relationships}
+              guardians={guardians}
               marriages={marriages}
               graph={kinshipGraph}
               onDataChanged={() => refreshData(true, true)}

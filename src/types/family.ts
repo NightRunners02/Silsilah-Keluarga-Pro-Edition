@@ -2,18 +2,76 @@ export type Gender = 'male' | 'female' | 'other';
 
 export type UserRole = 'admin' | 'kepala_keluarga' | 'anggota' | 'guest_viewer';
 
+export type RelationshipSide = 'paternal' | 'maternal' | 'both' | 'neutral';
+
+export type RelationshipCategory =
+  | 'biological'
+  | 'marriage'
+  | 'adoptive'
+  | 'step'
+  | 'guardian'
+  | 'foster'
+  | 'extended'
+  | 'custom';
+
+export type GuardianType = 'legal' | 'caregiving' | 'family';
+
 export type RelationshipType =
   | 'father'
   | 'mother'
   | 'parent'
   | 'child'
+  | 'son'
+  | 'daughter'
   | 'husband'
   | 'wife'
   | 'spouse'
   | 'sibling'
+  | 'brother'
+  | 'sister'
+  | 'older_sibling'
+  | 'younger_sibling'
+  | 'paternal_uncle'
+  | 'paternal_aunt'
+  | 'maternal_uncle'
+  | 'maternal_aunt'
+  | 'paternal_cousin'
+  | 'maternal_cousin'
+  | 'cousin'
+  | 'nephew'
+  | 'niece'
+  | 'paternal_grandfather'
+  | 'paternal_grandmother'
+  | 'maternal_grandfather'
+  | 'maternal_grandmother'
+  | 'grandparent'
+  | 'grandchild'
+  | 'grandson'
+  | 'granddaughter'
+  | 'great_grandchild'
+  | 'great_grandson'
+  | 'great_granddaughter'
+  | 'great_grandparent'
+  | 'descendant_4th'
+  | 'extended_descendant'
+  | 'parent_in_law'
+  | 'child_in_law'
+  | 'sibling_in_law'
+  | 'in_law'
+  | 'step_father'
+  | 'step_mother'
+  | 'step_child'
+  | 'step_sibling'
   | 'adoptive_parent'
+  | 'adoptive_father'
+  | 'adoptive_mother'
   | 'adopted_child'
-  | 'guardian';
+  | 'foster_parent'
+  | 'foster_child'
+  | 'guardian'
+  | 'relative'
+  | 'distant_family'
+  | 'custom';
 
 export type MarriageStatus = 'married' | 'divorced' | 'widowed' | 'separated';
 
@@ -124,9 +182,32 @@ export interface FamilyRelationship {
   family_id: string;
   person_id: string;
   related_person_id: string;
+  source_member_id?: string | null;
+  target_member_id?: string | null;
   relationship_type: RelationshipType;
+  relationship_side?: RelationshipSide | null;
+  relationship_category?: RelationshipCategory;
+  custom_label?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
   notes: string | null;
   created_at: string;
+  updated_at?: string;
+}
+
+export interface FamilyGuardian {
+  id: string;
+  family_id: string;
+  member_id: string;
+  guardian_member_id: string;
+  guardian_type: GuardianType;
+  relationship_side: RelationshipSide | null;
+  start_date: string | null;
+  end_date: string | null;
+  is_active: boolean;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface FamilyMarriage {
@@ -211,10 +292,29 @@ export interface FamilyActivityLog {
   family_id: string;
   actor_name?: string | null;
   action_type: 'create' | 'update' | 'delete';
-  entity_type: 'member' | 'relationship' | 'marriage' | 'event' | 'gallery' | 'document' | 'settings';
+  entity_type:
+    | 'member'
+    | 'relationship'
+    | 'guardian'
+    | 'marriage'
+    | 'event'
+    | 'gallery'
+    | 'document'
+    | 'settings';
   entity_id: string | null;
   description: string;
   created_at: string;
+}
+
+export interface RelativeRelationItem {
+  member: FamilyMember;
+  label: string;
+  shortLabel: string;
+  side?: RelationshipSide | null;
+  category: RelationshipCategory;
+  source: 'auto' | 'manual';
+  notes?: string | null;
+  guardianRecord?: FamilyGuardian;
 }
 
 export interface MemberKinship {
@@ -224,14 +324,38 @@ export interface MemberKinship {
   father: FamilyMember | null;
   mother: FamilyMember | null;
   parents: FamilyMember[];
+  biologicalParents: FamilyMember[];
   adoptiveParents: FamilyMember[];
   guardians: FamilyMember[];
   spouses: Array<{ member: FamilyMember; marriage: FamilyMarriage | null }>;
   children: FamilyMember[];
+  sons: FamilyMember[];
+  daughters: FamilyMember[];
   siblings: FamilyMember[];
+  brothers: FamilyMember[];
+  sisters: FamilyMember[];
+  olderSiblings: FamilyMember[];
+  youngerSiblings: FamilyMember[];
   grandparents: FamilyMember[];
+  paternalGrandparents: FamilyMember[];
+  maternalGrandparents: FamilyMember[];
+  greatGrandparents: FamilyMember[];
   grandchildren: FamilyMember[];
   greatGrandchildren: FamilyMember[];
+  fourthGenDescendants: FamilyMember[];
+  furtherDescendants: Array<{ member: FamilyMember; depth: number; label: string }>;
+  paternalUnclesAunts: RelativeRelationItem[];
+  maternalUnclesAunts: RelativeRelationItem[];
+  paternalCousins: RelativeRelationItem[];
+  maternalCousins: RelativeRelationItem[];
+  nephewsNieces: RelativeRelationItem[];
+  inLaws: RelativeRelationItem[];
+  stepRelations: RelativeRelationItem[];
+  caregivingRelations: RelativeRelationItem[];
+  guardianRelations: RelativeRelationItem[];
+  wards: RelativeRelationItem[];
+  otherRelations: RelativeRelationItem[];
+  relationByMemberId: Map<string, RelativeRelationItem>;
   ancestors: FamilyMember[];
   descendants: FamilyMember[];
 }

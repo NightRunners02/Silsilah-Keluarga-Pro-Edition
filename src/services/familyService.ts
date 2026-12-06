@@ -6,6 +6,7 @@ import type {
   FamilyEvent,
   FamilyGalleryItem,
   FamilyGeneration,
+  FamilyGuardian,
   FamilyMarriage,
   FamilyMember,
   FamilyRelationship,
@@ -19,6 +20,7 @@ export interface FullFamilyDataset {
   members: FamilyMember[];
   generations: FamilyGeneration[];
   relationships: FamilyRelationship[];
+  guardians: FamilyGuardian[];
   marriages: FamilyMarriage[];
   events: FamilyEvent[];
   gallery: FamilyGalleryItem[];
@@ -58,6 +60,7 @@ export async function fetchAllFamilyData(familyId: string): Promise<FullFamilyDa
     membersRes,
     generationsRes,
     relRes,
+    guardiansRes,
     marriagesRes,
     eventsRes,
     eventMembersRes,
@@ -82,6 +85,12 @@ export async function fetchAllFamilyData(familyId: string): Promise<FullFamilyDa
       .from('family_relationships')
       .select('*')
       .eq('family_id', familyId)
+      .order('created_at', { ascending: true }),
+    supabase
+      .from('family_guardians')
+      .select('*')
+      .eq('family_id', familyId)
+      .order('is_active', { ascending: false })
       .order('created_at', { ascending: true }),
     supabase
       .from('family_marriages')
@@ -114,11 +123,18 @@ export async function fetchAllFamilyData(familyId: string): Promise<FullFamilyDa
       .limit(25),
   ]);
 
+  const guardiansMissingTable =
+    guardiansRes.error &&
+    (guardiansRes.error.code === '42P01' ||
+      guardiansRes.error.code === 'PGRST205' ||
+      guardiansRes.error.message.toLowerCase().includes('family_guardians'));
+
   const firstError =
     familyRes.error ||
     membersRes.error ||
     generationsRes.error ||
     relRes.error ||
+    (!guardiansMissingTable ? guardiansRes.error : null) ||
     marriagesRes.error ||
     eventsRes.error ||
     galleryRes.error ||
@@ -175,6 +191,7 @@ export async function fetchAllFamilyData(familyId: string): Promise<FullFamilyDa
     members: (membersRes.data || []) as FamilyMember[],
     generations,
     relationships: (relRes.data || []) as FamilyRelationship[],
+    guardians: guardiansMissingTable ? [] : ((guardiansRes.data || []) as FamilyGuardian[]),
     marriages: (marriagesRes.data || []) as FamilyMarriage[],
     events: ((eventsRes.data || []) as FamilyEvent[]).map((ev) => ({
       ...ev,

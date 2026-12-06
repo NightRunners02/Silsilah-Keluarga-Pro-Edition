@@ -7,6 +7,7 @@ import {
   Printer,
   RotateCcw,
   Search,
+  Shield,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -24,6 +25,8 @@ interface TreeControlsProps {
   searchQuery: string;
   onChangeSearchQuery: (q: string) => void;
   onSelectSearchMatch: (memberId: string) => void;
+  showCareLinks?: boolean;
+  onToggleCareLinks?: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onFitView: () => void;
@@ -56,6 +59,8 @@ export function TreeControls({
   searchQuery,
   onChangeSearchQuery,
   onSelectSearchMatch,
+  showCareLinks = true,
+  onToggleCareLinks,
   onZoomIn,
   onZoomOut,
   onFitView,
@@ -120,7 +125,7 @@ export function TreeControls({
             type="button"
             onClick={onFitView}
             title="Sesuaikan Layar"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#34423A] hover:bg-[#F3EFE6] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#D5E1DA] dark:hover:bg-[#22342B]"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#34423A] hover:bg-[#F3EFE6] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#D5E1DA] dark:hover:bg-[#22342B] whitespace-nowrap"
           >
             <Expand className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Fit</span>
@@ -129,7 +134,7 @@ export function TreeControls({
             type="button"
             onClick={onResetView}
             title="Reset Tampilan"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#34423A] hover:bg-[#F3EFE6] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#D5E1DA] dark:hover:bg-[#22342B]"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#34423A] hover:bg-[#F3EFE6] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#D5E1DA] dark:hover:bg-[#22342B] whitespace-nowrap"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Reset</span>
@@ -138,7 +143,7 @@ export function TreeControls({
             type="button"
             onClick={onExpandAll}
             title="Buka semua cabang"
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#34423A] hover:bg-[#F3EFE6] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#D5E1DA] dark:hover:bg-[#22342B]"
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#34423A] hover:bg-[#F3EFE6] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#D5E1DA] dark:hover:bg-[#22342B] whitespace-nowrap"
           >
             <Maximize2 className="h-3.5 w-3.5" />
             <span className="hidden xl:inline">Buka Cabang</span>
@@ -147,11 +152,26 @@ export function TreeControls({
             type="button"
             onClick={onCollapseAll}
             title="Lipat cabang bawah"
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#34423A] hover:bg-[#F3EFE6] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#D5E1DA] dark:hover:bg-[#22342B]"
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#34423A] hover:bg-[#F3EFE6] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#D5E1DA] dark:hover:bg-[#22342B] whitespace-nowrap"
           >
             <Minimize2 className="h-3.5 w-3.5" />
             <span className="hidden xl:inline">Lipat Cabang</span>
           </button>
+          {onToggleCareLinks && (
+            <button
+              type="button"
+              onClick={onToggleCareLinks}
+              title="Tampilkan atau sembunyikan garis wali, angkat, asuh, dan tiri"
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                showCareLinks
+                  ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8] dark:border-[#2C4E73] dark:bg-[#142233] dark:text-[#93C5FD]'
+                  : 'border-[#DCD5C9] bg-white text-[#526058] hover:bg-[#F3EFE6] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#9CB0A4]'
+              }`}
+            >
+              <Shield className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">Wali & Pengasuhan</span>
+            </button>
+          )}
 
           <div className="mx-1 hidden h-5 w-px bg-[#E4DFD5] dark:bg-[#2A3D32] sm:block" />
 

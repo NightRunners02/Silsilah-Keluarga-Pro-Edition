@@ -726,15 +726,8 @@ export async function exportMemberProfileToPdf(
   y = drawSectionHeading(pdf, 'C. Hubungan Kekerabatan & Garis Keturunan', y, margin);
 
   const kinshipRows: Array<{ label: string; value: string }> = [
-    { label: 'Ayah', value: kinship.father?.full_name || '-' },
-    { label: 'Ibu', value: kinship.mother?.full_name || '-' },
-    {
-      label: 'Orang Tua Angkat / Wali',
-      value:
-        [...kinship.adoptiveParents, ...kinship.guardians]
-          .map((p) => p.full_name)
-          .join(', ') || '-',
-    },
+    { label: 'Ayah Biologis', value: kinship.father?.full_name || '-' },
+    { label: 'Ibu Biologis', value: kinship.mother?.full_name || '-' },
     {
       label: `Saudara Kandung (${kinship.siblings.length})`,
       value: kinship.siblings.map((s) => s.full_name).join(', ') || '-',
@@ -744,12 +737,55 @@ export async function exportMemberProfileToPdf(
       value: kinship.children.map((c) => c.full_name).join(', ') || '-',
     },
     {
-      label: `Kakek & Nenek (${kinship.grandparents.length})`,
-      value: kinship.grandparents.map((g) => g.full_name).join(', ') || '-',
+      label: 'Kakek & Nenek',
+      value:
+        [
+          ...kinship.paternalGrandparents.map(
+            (g) => `${g.full_name} (${g.gender === 'female' ? 'Nenek' : 'Kakek'} Pihak Ayah)`
+          ),
+          ...kinship.maternalGrandparents.map(
+            (g) => `${g.full_name} (${g.gender === 'female' ? 'Nenek' : 'Kakek'} Pihak Ibu)`
+          ),
+        ].join(', ') ||
+        kinship.grandparents.map((g) => g.full_name).join(', ') ||
+        '-',
     },
     {
-      label: `Cucu (${kinship.grandchildren.length})`,
-      value: kinship.grandchildren.map((g) => g.full_name).join(', ') || '-',
+      label: 'Paman & Bibi',
+      value:
+        [...kinship.paternalUnclesAunts, ...kinship.maternalUnclesAunts]
+          .map((u) => `${u.member.full_name} (${u.label})`)
+          .join(', ') || '-',
+    },
+    {
+      label: 'Sepupu & Keponakan',
+      value:
+        [...kinship.paternalCousins, ...kinship.maternalCousins, ...kinship.nephewsNieces]
+          .map((x) => `${x.member.full_name} (${x.label})`)
+          .join(', ') || '-',
+    },
+    {
+      label: 'Cucu, Cicit & Piut',
+      value:
+        [
+          ...kinship.grandchildren.map((g) => `${g.full_name} (Cucu)`),
+          ...kinship.greatGrandchildren.map((g) => `${g.full_name} (Cicit)`),
+          ...kinship.fourthGenDescendants.map((g) => `${g.full_name} (Piut)`),
+        ].join(', ') || '-',
+    },
+    {
+      label: 'Pernikahan & Keluarga Tiri',
+      value:
+        [...kinship.inLaws, ...kinship.stepRelations]
+          .map((x) => `${x.member.full_name} (${x.label})`)
+          .join(', ') || '-',
+    },
+    {
+      label: 'Wali & Pengasuhan',
+      value:
+        [...kinship.guardianRelations, ...kinship.caregivingRelations]
+          .map((x) => `${x.member.full_name} (${x.label})`)
+          .join(', ') || '-',
     },
   ];
 

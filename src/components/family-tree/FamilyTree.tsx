@@ -80,6 +80,7 @@ function FamilyTreeInner({
   const [generationFilter, setGenerationFilter] = useState<number | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
+  const [showCareLinks, setShowCareLinks] = useState(true);
   const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
@@ -122,6 +123,7 @@ function FamilyTreeInner({
         headMemberId,
         generationFilter,
         collapsedIds,
+        showGuardianAndCareLinks: showCareLinks,
         customLabels,
         isDark,
         onOpenInfo: handleOpenInfo,
@@ -137,6 +139,7 @@ function FamilyTreeInner({
       headMemberId,
       generationFilter,
       collapsedIds,
+      showCareLinks,
       customLabels,
       isDark,
       handleOpenInfo,
@@ -308,6 +311,8 @@ function FamilyTreeInner({
         onResetView={handleResetView}
         onExpandAll={() => setCollapsedIds(new Set())}
         onCollapseAll={handleCollapseAll}
+        showCareLinks={showCareLinks}
+        onToggleCareLinks={() => setShowCareLinks((v) => !v)}
         onExportPng={handleExportPng}
         onExportPdf={handleExportPdf}
         onPrint={() => window.print()}
@@ -361,8 +366,8 @@ function FamilyTreeInner({
 
         <div className="no-export pointer-events-none absolute bottom-3 left-3 right-3 z-10 flex flex-wrap items-end justify-between gap-3 md:left-14 md:right-4">
           {selectedKinship ? (
-            <div className="pointer-events-auto flex max-w-xl flex-wrap items-center gap-3 rounded-xl border border-[#DCD5C9] bg-white/95 px-4 py-2.5 text-xs shadow-md backdrop-blur-xs dark:border-[#2F4237] dark:bg-[#15201A]/95">
-              <div>
+            <div className="pointer-events-auto flex max-w-2xl flex-wrap items-center gap-3 rounded-xl border border-[#DCD5C9] bg-white/95 px-4 py-2.5 text-xs shadow-md backdrop-blur-xs dark:border-[#2F4237] dark:bg-[#15201A]/95">
+              <div className="min-w-0 flex-1">
                 <p className="font-semibold text-[#1B3B2B] dark:text-[#ECF1EE]">
                   {selectedKinship.member.full_name}
                 </p>
@@ -371,12 +376,19 @@ function FamilyTreeInner({
                   {selectedKinship.mother?.full_name || '—'} · Pasangan:{' '}
                   {selectedKinship.spouses.map((s) => s.member.full_name).join(', ') || '—'} · Anak:{' '}
                   {selectedKinship.children.length}
+                  {selectedKinship.guardianRelations.length > 0 &&
+                    ` · Wali: ${selectedKinship.guardianRelations
+                      .map((g) => g.member.full_name)
+                      .join(', ')}`}
+                </p>
+                <p className="mt-0.5 text-[10.5px] text-[#7A5C43] dark:text-[#D1AA89] tabular-nums">
+                  {selectedKinship.relationByMemberId.size} relasi kekerabatan & perwalian disorot pada bagan
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setDrawerMemberId(selectedKinship.member.id)}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#1B3B2B] px-3 py-1.5 text-[11px] font-medium text-white hover:bg-[#132B1F] dark:bg-[#2E5D46]"
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#1B3B2B] px-3 py-1.5 text-[11px] font-medium text-white hover:bg-[#132B1F] dark:bg-[#2E5D46]"
               >
                 <Info className="h-3 w-3" />
                 <span>Buka Panel Info</span>
@@ -384,8 +396,8 @@ function FamilyTreeInner({
             </div>
           ) : (
             <div className="pointer-events-auto rounded-lg border border-[#E4DFD5] bg-white/90 px-3 py-1.5 text-[11px] text-[#526058] backdrop-blur-xs dark:border-[#2B3D33] dark:bg-[#15201A]/90 dark:text-[#9CB0A4]">
-              Klik kartu untuk menyorot · Klik dua kali atau ikon{' '}
-              <strong className="text-[#1B3B2B] dark:text-[#9EDBBA]">ⓘ</strong> untuk info & relasi
+              Klik kartu untuk menampilkan label hubungan kekerabatan · Klik dua kali atau ikon{' '}
+              <strong className="text-[#1B3B2B] dark:text-[#9EDBBA]">ⓘ</strong> untuk detail lengkap
             </div>
           )}
         </div>

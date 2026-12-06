@@ -182,25 +182,51 @@ export function MemberDetailModal({
     }
   };
 
-  const renderClickableList = (list: FamilyMember[], emptyText: string) => {
+  const renderClickableList = (
+    list: FamilyMember[],
+    emptyText: string,
+    getSublabel?: (m: FamilyMember) => string | undefined
+  ) => {
     if (list.length === 0) {
       return <span className="text-sm text-[#7A877F]">{emptyText}</span>;
     }
     return (
       <div className="flex flex-wrap gap-2">
-        {list.map((rel) => (
-          <button
-            key={rel.id}
-            type="button"
-            onClick={() => onSelectMember(rel.id)}
-            className="rounded-lg border border-[#DCD5C9] bg-[#FAF7F0] px-3 py-1.5 text-xs font-medium text-[#1B3B2B] transition-colors hover:border-[#1B3B2B] hover:bg-[#EDE9DC] dark:border-[#2F4237] dark:bg-[#1B2B23] dark:text-[#D5E6DC]"
-          >
-            {rel.full_name}
-          </button>
-        ))}
+        {list.map((rel) => {
+          const sub = getSublabel?.(rel);
+          return (
+            <button
+              key={rel.id}
+              type="button"
+              onClick={() => onSelectMember(rel.id)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-[#FAF7F0] px-3 py-1.5 text-xs font-medium text-[#1B3B2B] transition-colors hover:border-[#1B3B2B] hover:bg-[#EDE9DC] dark:border-[#2F4237] dark:bg-[#1B2B23] dark:text-[#D5E6DC]"
+            >
+              <span>{rel.full_name}</span>
+              {sub && (
+                <span className="text-[11px] text-[#7A5C43] dark:text-[#D1AA89]">({sub})</span>
+              )}
+            </button>
+          );
+        })}
       </div>
     );
   };
+
+  const renderRelationItems = (items: MemberKinship['paternalUnclesAunts']) => (
+    <div className="flex flex-wrap gap-2">
+      {items.map((item, idx) => (
+        <button
+          key={`${item.member.id}-${idx}`}
+          type="button"
+          onClick={() => onSelectMember(item.member.id)}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-[#FAF7F0] px-3 py-1.5 text-left text-xs font-medium text-[#1B3B2B] transition-colors hover:border-[#1B3B2B] hover:bg-[#EDE9DC] dark:border-[#2F4237] dark:bg-[#1B2B23] dark:text-[#D5E6DC]"
+        >
+          <span>{item.member.full_name}</span>
+          <span className="text-[11px] text-[#7A5C43] dark:text-[#D1AA89]">({item.label})</span>
+        </button>
+      ))}
+    </div>
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#142019]/55 p-3 backdrop-blur-xs md:p-6">
@@ -368,15 +394,21 @@ export function MemberDetailModal({
 
           <section className="space-y-4">
             <h3 className="font-serif text-base font-semibold text-[#1B3B2B] dark:text-[#ECF1EE]">
-              Hubungan Keluarga
+              Hubungan Kekerabatan, Keturunan & Perwalian
             </h3>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div>
-                <p className="mb-1.5 text-xs font-medium text-[#6D7B72] dark:text-[#92A69B]">Orang Tua</p>
-                {renderClickableList(kinship.parents, 'Belum tercatat')}
+                <p className="mb-1.5 text-xs font-medium text-[#6D7B72] dark:text-[#92A69B]">
+                  Orang Tua Biologis
+                </p>
+                {renderClickableList(kinship.biologicalParents, 'Belum tercatat', (p) =>
+                  p.id === kinship.father?.id ? 'Ayah' : p.id === kinship.mother?.id ? 'Ibu' : undefined
+                )}
               </div>
               <div>
-                <p className="mb-1.5 text-xs font-medium text-[#6D7B72] dark:text-[#92A69B]">Pasangan & Pernikahan</p>
+                <p className="mb-1.5 text-xs font-medium text-[#6D7B72] dark:text-[#92A69B]">
+                  Pasangan & Pernikahan
+                </p>
                 {kinship.spouses.length === 0 ? (
                   <div className="flex items-center gap-2">
                     <MaritalStatusBadge status="unmarried" compact />
@@ -409,15 +441,250 @@ export function MemberDetailModal({
                 <p className="mb-1.5 text-xs font-medium text-[#6D7B72] dark:text-[#92A69B]">
                   Anak ({kinship.children.length})
                 </p>
-                {renderClickableList(kinship.children, 'Belum ada anak tercatat')}
+                {renderClickableList(kinship.children, 'Belum ada anak tercatat', (c) =>
+                  c.gender === 'male' ? 'Laki-laki' : c.gender === 'female' ? 'Perempuan' : undefined
+                )}
               </div>
               <div>
                 <p className="mb-1.5 text-xs font-medium text-[#6D7B72] dark:text-[#92A69B]">
                   Saudara Kandung ({kinship.siblings.length})
                 </p>
-                {renderClickableList(kinship.siblings, 'Belum ada saudara tercatat')}
+                {renderClickableList(kinship.siblings, 'Belum ada saudara tercatat', (s) => {
+                  if (kinship.olderSiblings.some((o) => o.id === s.id)) return 'Kakak';
+                  if (kinship.youngerSiblings.some((y) => y.id === s.id)) return 'Adik';
+                  return s.gender === 'male' ? 'Saudara Lk' : s.gender === 'female' ? 'Saudara Pr' : undefined;
+                })}
               </div>
             </div>
+
+            {(kinship.paternalGrandparents.length > 0 ||
+              kinship.maternalGrandparents.length > 0 ||
+              kinship.paternalUnclesAunts.length > 0 ||
+              kinship.maternalUnclesAunts.length > 0 ||
+              kinship.paternalCousins.length > 0 ||
+              kinship.maternalCousins.length > 0 ||
+              kinship.nephewsNieces.length > 0) && (
+              <div className="grid grid-cols-1 gap-4 border-t border-[#ECE7DD] pt-4 md:grid-cols-2 dark:border-[#24362C]">
+                {(kinship.paternalGrandparents.length > 0 || kinship.maternalGrandparents.length > 0) && (
+                  <div>
+                    <p className="mb-1.5 text-xs font-medium text-[#6D7B72] dark:text-[#92A69B]">
+                      Kakek & Nenek (Pihak Ayah / Ibu)
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {kinship.paternalGrandparents.map((gp) => (
+                        <button
+                          key={`pat-${gp.id}`}
+                          type="button"
+                          onClick={() => onSelectMember(gp.id)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-[#FAF7F0] px-3 py-1.5 text-xs font-medium text-[#1B3B2B] hover:border-[#1B3B2B] dark:border-[#2F4237] dark:bg-[#1B2B23] dark:text-[#D5E6DC]"
+                        >
+                          <span>{gp.full_name}</span>
+                          <span className="text-[11px] text-[#7A5C43] dark:text-[#D1AA89]">
+                            ({gp.gender === 'female' ? 'Nenek' : 'Kakek'} Pihak Ayah)
+                          </span>
+                        </button>
+                      ))}
+                      {kinship.maternalGrandparents.map((gp) => (
+                        <button
+                          key={`mat-${gp.id}`}
+                          type="button"
+                          onClick={() => onSelectMember(gp.id)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-[#FAF7F0] px-3 py-1.5 text-xs font-medium text-[#1B3B2B] hover:border-[#1B3B2B] dark:border-[#2F4237] dark:bg-[#1B2B23] dark:text-[#D5E6DC]"
+                        >
+                          <span>{gp.full_name}</span>
+                          <span className="text-[11px] text-[#7A5C43] dark:text-[#D1AA89]">
+                            ({gp.gender === 'female' ? 'Nenek' : 'Kakek'} Pihak Ibu)
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(kinship.paternalUnclesAunts.length > 0 || kinship.maternalUnclesAunts.length > 0) && (
+                  <div>
+                    <p className="mb-1.5 text-xs font-medium text-[#6D7B72] dark:text-[#92A69B]">
+                      Paman & Bibi
+                    </p>
+                    {renderRelationItems([
+                      ...kinship.paternalUnclesAunts,
+                      ...kinship.maternalUnclesAunts,
+                    ])}
+                  </div>
+                )}
+
+                {(kinship.paternalCousins.length > 0 || kinship.maternalCousins.length > 0) && (
+                  <div>
+                    <p className="mb-1.5 text-xs font-medium text-[#6D7B72] dark:text-[#92A69B]">
+                      Sepupu (Pihak Ayah & Ibu)
+                    </p>
+                    {renderRelationItems([...kinship.paternalCousins, ...kinship.maternalCousins])}
+                  </div>
+                )}
+
+                {kinship.nephewsNieces.length > 0 && (
+                  <div>
+                    <p className="mb-1.5 text-xs font-medium text-[#6D7B72] dark:text-[#92A69B]">
+                      Keponakan ({kinship.nephewsNieces.length})
+                    </p>
+                    {renderRelationItems(kinship.nephewsNieces)}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(kinship.grandchildren.length > 0 ||
+              kinship.greatGrandchildren.length > 0 ||
+              kinship.fourthGenDescendants.length > 0 ||
+              kinship.furtherDescendants.length > 0 ||
+              kinship.inLaws.length > 0 ||
+              kinship.stepRelations.length > 0 ||
+              kinship.otherRelations.length > 0) && (
+              <div className="grid grid-cols-1 gap-4 border-t border-[#ECE7DD] pt-4 md:grid-cols-2 dark:border-[#24362C]">
+                {(kinship.grandchildren.length > 0 ||
+                  kinship.greatGrandchildren.length > 0 ||
+                  kinship.fourthGenDescendants.length > 0 ||
+                  kinship.furtherDescendants.length > 0) && (
+                  <div>
+                    <p className="mb-1.5 text-xs font-medium text-[#6D7B72] dark:text-[#92A69B]">
+                      Cucu, Cicit, Piut & Keturunan Lanjutan
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {kinship.grandchildren.map((gc) => (
+                        <button
+                          key={`gc-${gc.id}`}
+                          type="button"
+                          onClick={() => onSelectMember(gc.id)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-[#FAF7F0] px-3 py-1.5 text-xs font-medium text-[#1B3B2B] dark:border-[#2F4237] dark:bg-[#1B2B23] dark:text-[#D5E6DC]"
+                        >
+                          <span>{gc.full_name}</span>
+                          <span className="text-[11px] text-[#7A5C43] dark:text-[#D1AA89]">
+                            ({gc.gender === 'male' ? 'Cucu Lk' : gc.gender === 'female' ? 'Cucu Pr' : 'Cucu'})
+                          </span>
+                        </button>
+                      ))}
+                      {kinship.greatGrandchildren.map((ggc) => (
+                        <button
+                          key={`ggc-${ggc.id}`}
+                          type="button"
+                          onClick={() => onSelectMember(ggc.id)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-[#FAF7F0] px-3 py-1.5 text-xs font-medium text-[#1B3B2B] dark:border-[#2F4237] dark:bg-[#1B2B23] dark:text-[#D5E6DC]"
+                        >
+                          <span>{ggc.full_name}</span>
+                          <span className="text-[11px] text-[#7A5C43] dark:text-[#D1AA89]">
+                            ({ggc.gender === 'male' ? 'Cicit Lk' : ggc.gender === 'female' ? 'Cicit Pr' : 'Cicit'})
+                          </span>
+                        </button>
+                      ))}
+                      {kinship.fourthGenDescendants.map((g4) => (
+                        <button
+                          key={`g4-${g4.id}`}
+                          type="button"
+                          onClick={() => onSelectMember(g4.id)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-[#FAF7F0] px-3 py-1.5 text-xs font-medium text-[#1B3B2B] dark:border-[#2F4237] dark:bg-[#1B2B23] dark:text-[#D5E6DC]"
+                        >
+                          <span>{g4.full_name}</span>
+                          <span className="text-[11px] text-[#7A5C43] dark:text-[#D1AA89]">(Piut)</span>
+                        </button>
+                      ))}
+                      {kinship.furtherDescendants.map((fd) => (
+                        <button
+                          key={`fd-${fd.member.id}`}
+                          type="button"
+                          onClick={() => onSelectMember(fd.member.id)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-[#FAF7F0] px-3 py-1.5 text-xs font-medium text-[#1B3B2B] dark:border-[#2F4237] dark:bg-[#1B2B23] dark:text-[#D5E6DC]"
+                        >
+                          <span>{fd.member.full_name}</span>
+                          <span className="text-[11px] text-[#7A5C43] dark:text-[#D1AA89]">
+                            ({fd.label})
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(kinship.inLaws.length > 0 || kinship.stepRelations.length > 0) && (
+                  <div>
+                    <p className="mb-1.5 text-xs font-medium text-[#6D7B72] dark:text-[#92A69B]">
+                      Mertua, Menantu, Ipar & Keluarga Tiri
+                    </p>
+                    {renderRelationItems([...kinship.inLaws, ...kinship.stepRelations])}
+                  </div>
+                )}
+
+                {kinship.otherRelations.length > 0 && (
+                  <div>
+                    <p className="mb-1.5 text-xs font-medium text-[#6D7B72] dark:text-[#92A69B]">
+                      Kerabat & Hubungan Khusus
+                    </p>
+                    {renderRelationItems(kinship.otherRelations)}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(kinship.guardianRelations.length > 0 ||
+              kinship.wards.length > 0 ||
+              kinship.caregivingRelations.length > 0) && (
+              <div className="space-y-3 rounded-xl border border-[#CFE0F5] bg-[#F4F8FE] p-4 dark:border-[#294361] dark:bg-[#14202E]">
+                <p className="text-xs font-semibold text-[#1D4E89] dark:text-[#93C5FD]">
+                  Pengaturan Wali & Pengasuhan (Tidak Mengubah Garis Nasab Biologis)
+                </p>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {kinship.guardianRelations.length > 0 && (
+                    <div>
+                      <p className="mb-1.5 text-xs font-medium text-[#475569] dark:text-[#94A3B8]">
+                        Wali Resmi ({kinship.guardianRelations.length})
+                      </p>
+                      <div className="space-y-1.5">
+                        {kinship.guardianRelations.map((gr, idx) => (
+                          <button
+                            key={`${gr.member.id}-${idx}`}
+                            type="button"
+                            onClick={() => onSelectMember(gr.member.id)}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg border border-[#BFDBFE] bg-white px-3 py-2 text-left text-xs hover:border-[#2563EB] dark:border-[#2C4E73] dark:bg-[#19293B]"
+                          >
+                            <div>
+                              <p className="font-semibold text-[#1A241E] dark:text-[#ECF1EE]">
+                                {gr.member.full_name}
+                              </p>
+                              <p className="text-[11px] text-[#1D4E89] dark:text-[#93C5FD]">
+                                {gr.label}
+                                {gr.guardianRecord?.start_date
+                                  ? ` · Mulai ${formatDateId(gr.guardianRecord.start_date)}`
+                                  : ''}
+                                {gr.guardianRecord?.end_date
+                                  ? ` s/d ${formatDateId(gr.guardianRecord.end_date)}`
+                                  : ''}
+                              </p>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {kinship.wards.length > 0 && (
+                    <div>
+                      <p className="mb-1.5 text-xs font-medium text-[#475569] dark:text-[#94A3B8]">
+                        Anggota dalam Perwalian ({kinship.wards.length})
+                      </p>
+                      {renderRelationItems(kinship.wards)}
+                    </div>
+                  )}
+
+                  {kinship.caregivingRelations.length > 0 && (
+                    <div>
+                      <p className="mb-1.5 text-xs font-medium text-[#475569] dark:text-[#94A3B8]">
+                        Orang Tua / Anak Angkat & Asuh
+                      </p>
+                      {renderRelationItems(kinship.caregivingRelations)}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 gap-4 border-t border-[#ECE7DD] pt-4 md:grid-cols-2 dark:border-[#24362C]">
               <div>

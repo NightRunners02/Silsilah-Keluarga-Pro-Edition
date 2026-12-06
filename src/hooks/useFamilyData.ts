@@ -15,6 +15,7 @@ const EMPTY_DATASET: FullFamilyDataset = {
   members: [],
   generations: [],
   relationships: [],
+  guardians: [],
   marriages: [],
   events: [],
   gallery: [],
@@ -28,6 +29,7 @@ const REALTIME_TABLES = [
   'family_members',
   'family_generations',
   'family_relationships',
+  'family_guardians',
   'family_marriages',
   'family_events',
   'family_event_members',
@@ -198,8 +200,8 @@ export function useFamilyData(activeFamilyId: string | null) {
   }, []);
 
   const kinshipGraph: KinshipGraph = useMemo(
-    () => buildKinshipGraph(data.members, data.relationships, data.marriages),
-    [data.members, data.relationships, data.marriages]
+    () => buildKinshipGraph(data.members, data.relationships, data.marriages, data.guardians),
+    [data.members, data.relationships, data.marriages, data.guardians]
   );
 
   return {

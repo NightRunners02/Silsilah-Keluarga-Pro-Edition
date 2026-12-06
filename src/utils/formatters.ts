@@ -176,3 +176,29 @@ export function documentTypeLabel(type: string): string {
       return 'Dokumen Lainnya';
   }
 }
+
+export function guardianTypeLabel(type: string): string {
+  switch (type) {
+    case 'legal':
+      return 'Wali Hukum';
+    case 'caregiving':
+      return 'Wali Pengasuhan';
+    case 'family':
+      return 'Wali Keluarga';
+    default:
+      return 'Wali';
+  }
+}
+
+export function relationshipSideLabel(side: string | null | undefined): string {
+  switch (side) {
+    case 'paternal':
+      return 'Pihak Ayah';
+    case 'maternal':
+      return 'Pihak Ibu';
+    case 'both':
+      return 'Kedua Pihak';
+    default:
+      return 'Netral';
+  }
+}
