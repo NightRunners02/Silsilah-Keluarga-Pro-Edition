@@ -88,12 +88,22 @@ export function buildKinshipGraph(
     }
   }
 
+  const seenMarriageIds = new Set<string>();
+  const seenMarriagePairs = new Set<string>();
   for (const marriage of marriages) {
     if (!membersMap.has(marriage.person_one_id) || !membersMap.has(marriage.person_two_id)) continue;
+    if (seenMarriageIds.has(marriage.id)) continue;
+    seenMarriageIds.add(marriage.id);
+
     spousesOf.get(marriage.person_one_id)!.add(marriage.person_two_id);
     spousesOf.get(marriage.person_two_id)!.add(marriage.person_one_id);
-    marriagesOf.get(marriage.person_one_id)!.push(marriage);
-    marriagesOf.get(marriage.person_two_id)!.push(marriage);
+
+    const pairKey = [marriage.person_one_id, marriage.person_two_id].sort().join('--');
+    if (!seenMarriagePairs.has(pairKey)) {
+      seenMarriagePairs.add(pairKey);
+      marriagesOf.get(marriage.person_one_id)!.push(marriage);
+      marriagesOf.get(marriage.person_two_id)!.push(marriage);
+    }
   }
 
   const generations = computeGenerations(members, parentsOf, childrenOf, spousesOf);
@@ -278,15 +288,16 @@ export function getMemberKinship(
   }
   const siblings = sortMembers(siblingIds);
 
-  // Spouses & marriage records
+  // Spouses & marriage records (deduplicated per partner pair)
   const memberMarriages = graph.marriagesOf.get(memberId) || [];
   const spouses = sortMembers(graph.spousesOf.get(memberId) || []).map((spouse) => {
+    const pairMarriages = memberMarriages.filter(
+      (m) =>
+        (m.person_one_id === memberId && m.person_two_id === spouse.id) ||
+        (m.person_two_id === memberId && m.person_one_id === spouse.id)
+    );
     const marriage =
-      memberMarriages.find(
-        (m) =>
-          (m.person_one_id === memberId && m.person_two_id === spouse.id) ||
-          (m.person_two_id === memberId && m.person_one_id === spouse.id)
-      ) || null;
+      pairMarriages.find((m) => m.marriage_status === 'married') || pairMarriages[0] || null;
     return { member: spouse, marriage };
   });
 
@@ -387,4 +398,16 @@ export function wouldCreateParentChildCycle(
     }
   }
   return false;
+}
+
+export function getMemberMaritalStatusKey(
+  memberId: string,
+  graph: KinshipGraph
+): 'married' | 'recorded_partner' | 'unmarried' | 'divorced' | 'widowed' | 'separated' {
+  const spouseIds = graph.spousesOf.get(memberId);
+  if (!spouseIds || spouseIds.size === 0) return 'unmarried';
+  const memberMarriages = graph.marriagesOf.get(memberId) || [];
+  if (memberMarriages.some((m) => m.marriage_status === 'married')) return 'married';
+  if (memberMarriages.length > 0) return memberMarriages[0].marriage_status;
+  return 'recorded_partner';
 }

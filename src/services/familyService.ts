@@ -1,9 +1,11 @@
 import { getReadableSupabaseError, supabase } from '../lib/supabase';
 import type {
+  Family,
   FamilyActivityLog,
   FamilyDocument,
   FamilyEvent,
   FamilyGalleryItem,
+  FamilyGeneration,
   FamilyMarriage,
   FamilyMember,
   FamilyRelationship,
@@ -13,7 +15,9 @@ import { isSafeHttpUrl } from '../utils/formatters';
 import { DEFAULT_GENERATION_LABELS } from '../utils/kinship';
 
 export interface FullFamilyDataset {
+  family: Family | null;
   members: FamilyMember[];
+  generations: FamilyGeneration[];
   relationships: FamilyRelationship[];
   marriages: FamilyMarriage[];
   events: FamilyEvent[];
@@ -24,14 +28,16 @@ export interface FullFamilyDataset {
 }
 
 export async function logActivity(
+  familyId: string,
   action_type: 'create' | 'update' | 'delete',
   entity_type: FamilyActivityLog['entity_type'],
   description: string,
   entity_id: string | null = null
 ): Promise<void> {
-  if (!supabase) return;
+  if (!supabase || !familyId) return;
   try {
     await supabase.from('family_activity_logs').insert({
+      family_id: familyId,
       action_type,
       entity_type,
       entity_id,
@@ -42,13 +48,15 @@ export async function logActivity(
   }
 }
 
-export async function fetchAllFamilyData(): Promise<FullFamilyDataset> {
+export async function fetchAllFamilyData(familyId: string): Promise<FullFamilyDataset> {
   if (!supabase) {
     throw new Error(getReadableSupabaseError(null));
   }
 
   const [
+    familyRes,
     membersRes,
+    generationsRes,
     relRes,
     marriagesRes,
     eventsRes,
@@ -59,20 +67,57 @@ export async function fetchAllFamilyData(): Promise<FullFamilyDataset> {
     settingsRes,
     logsRes,
   ] = await Promise.all([
-    supabase.from('family_members').select('*').order('birth_date', { ascending: true, nullsFirst: false }),
-    supabase.from('family_relationships').select('*').order('created_at', { ascending: true }),
-    supabase.from('family_marriages').select('*').order('marriage_date', { ascending: true, nullsFirst: false }),
-    supabase.from('family_events').select('*').order('event_date', { ascending: false }),
-    supabase.from('family_event_members').select('*'),
-    supabase.from('family_gallery').select('*').order('uploaded_at', { ascending: false }),
-    supabase.from('family_gallery_members').select('*'),
-    supabase.from('family_documents').select('*').order('created_at', { ascending: false }),
-    supabase.from('family_settings').select('*').limit(1).maybeSingle(),
-    supabase.from('family_activity_logs').select('*').order('created_at', { ascending: false }).limit(25),
+    supabase.from('families').select('*').eq('id', familyId).maybeSingle(),
+    supabase
+      .from('family_members')
+      .select('*')
+      .eq('family_id', familyId)
+      .order('birth_date', { ascending: true, nullsFirst: false }),
+    supabase
+      .from('family_generations')
+      .select('*')
+      .eq('family_id', familyId)
+      .order('generation_number', { ascending: true }),
+    supabase
+      .from('family_relationships')
+      .select('*')
+      .eq('family_id', familyId)
+      .order('created_at', { ascending: true }),
+    supabase
+      .from('family_marriages')
+      .select('*')
+      .eq('family_id', familyId)
+      .order('marriage_date', { ascending: true, nullsFirst: false }),
+    supabase
+      .from('family_events')
+      .select('*')
+      .eq('family_id', familyId)
+      .order('event_date', { ascending: false }),
+    supabase.from('family_event_members').select('*').eq('family_id', familyId),
+    supabase
+      .from('family_gallery')
+      .select('*')
+      .eq('family_id', familyId)
+      .order('uploaded_at', { ascending: false }),
+    supabase.from('family_gallery_members').select('*').eq('family_id', familyId),
+    supabase
+      .from('family_documents')
+      .select('*')
+      .eq('family_id', familyId)
+      .order('created_at', { ascending: false }),
+    supabase.from('family_settings').select('*').eq('family_id', familyId).limit(1).maybeSingle(),
+    supabase
+      .from('family_activity_logs')
+      .select('*')
+      .eq('family_id', familyId)
+      .order('created_at', { ascending: false })
+      .limit(25),
   ]);
 
   const firstError =
+    familyRes.error ||
     membersRes.error ||
+    generationsRes.error ||
     relRes.error ||
     marriagesRes.error ||
     eventsRes.error ||
@@ -96,8 +141,36 @@ export async function fetchAllFamilyData(): Promise<FullFamilyDataset> {
     galleryMembersByItem.get(row.gallery_id)!.push(row.member_id);
   }
 
+  const generations = (generationsRes.data || []) as FamilyGeneration[];
+  const rawSettings = (settingsRes.data as FamilySettings | null) || null;
+  const mergedLabels: Record<string, string> = {
+    ...DEFAULT_GENERATION_LABELS,
+    ...(rawSettings?.generation_labels || {}),
+  };
+  for (const gen of generations) {
+    mergedLabels[String(gen.generation_number)] = gen.label;
+  }
+
+  const mergedSettings: FamilySettings | null = rawSettings
+    ? { ...rawSettings, generation_labels: mergedLabels }
+    : familyRes.data
+    ? {
+        id: '',
+        family_id: familyId,
+        family_name: (familyRes.data as Family).name,
+        description: (familyRes.data as Family).description,
+        logo_url: (familyRes.data as Family).logo_url,
+        generation_labels: mergedLabels,
+        access_mode: (familyRes.data as Family).allow_public_read ? 'public' : 'private',
+        created_at: (familyRes.data as Family).created_at,
+        updated_at: (familyRes.data as Family).updated_at,
+      }
+    : null;
+
   return {
+    family: (familyRes.data as Family | null) || null,
     members: (membersRes.data || []) as FamilyMember[],
+    generations,
     relationships: (relRes.data || []) as FamilyRelationship[],
     marriages: (marriagesRes.data || []) as FamilyMarriage[],
     events: ((eventsRes.data || []) as FamilyEvent[]).map((ev) => ({
@@ -109,20 +182,24 @@ export async function fetchAllFamilyData(): Promise<FullFamilyDataset> {
       member_ids: galleryMembersByItem.get(item.id) || [],
     })),
     documents: (docsRes.data || []) as FamilyDocument[],
-    settings: (settingsRes.data as FamilySettings | null) || null,
+    settings: mergedSettings,
     activityLogs: (logsRes.data || []) as FamilyActivityLog[],
   };
 }
 
-export type MemberInput = Omit<FamilyMember, 'id' | 'created_at' | 'updated_at'>;
+export type MemberInput = Omit<FamilyMember, 'id' | 'family_id' | 'created_at' | 'updated_at'>;
 
-export async function createFamilyMember(input: MemberInput): Promise<FamilyMember> {
+export async function createFamilyMember(
+  familyId: string,
+  input: MemberInput
+): Promise<FamilyMember> {
   if (!supabase) throw new Error(getReadableSupabaseError(null));
 
   const { data, error } = await supabase
     .from('family_members')
     .insert({
       ...input,
+      family_id: familyId,
       full_name: input.full_name.trim(),
       birth_date: input.birth_date || null,
       death_date: input.is_alive ? null : input.death_date || null,
@@ -133,12 +210,13 @@ export async function createFamilyMember(input: MemberInput): Promise<FamilyMemb
 
   if (error) throw new Error(getReadableSupabaseError(error));
   const created = data as FamilyMember;
-  await logActivity('create', 'member', `Menambahkan anggota baru: ${created.full_name}`, created.id);
+  await logActivity(familyId, 'create', 'member', `Menambahkan anggota baru: ${created.full_name}`, created.id);
   return created;
 }
 
 export async function updateFamilyMember(
   id: string,
+  familyId: string,
   input: Partial<MemberInput>
 ): Promise<FamilyMember> {
   if (!supabase) throw new Error(getReadableSupabaseError(null));
@@ -156,23 +234,75 @@ export async function updateFamilyMember(
     .from('family_members')
     .update(payload)
     .eq('id', id)
+    .eq('family_id', familyId)
     .select()
     .single();
 
   if (error) throw new Error(getReadableSupabaseError(error));
   const updated = data as FamilyMember;
-  await logActivity('update', 'member', `Memperbarui profil: ${updated.full_name}`, updated.id);
+  await logActivity(familyId, 'update', 'member', `Memperbarui profil: ${updated.full_name}`, updated.id);
   return updated;
 }
 
+export async function upsertFamilyGeneration(input: {
+  familyId: string;
+  generationNumber: number;
+  label: string;
+  description?: string | null;
+}): Promise<FamilyGeneration> {
+  if (!supabase) throw new Error(getReadableSupabaseError(null));
+
+  const { data, error } = await supabase
+    .from('family_generations')
+    .upsert(
+      {
+        family_id: input.familyId,
+        generation_number: input.generationNumber,
+        label: input.label.trim(),
+        description: input.description?.trim() || null,
+      },
+      { onConflict: 'family_id,generation_number' }
+    )
+    .select()
+    .single();
+
+  if (error) throw new Error(getReadableSupabaseError(error));
+  const saved = data as FamilyGeneration;
+  await logActivity(
+    input.familyId,
+    'update',
+    'settings',
+    `Mengatur generasi ${saved.generation_number}: ${saved.label}`,
+    saved.id
+  );
+  return saved;
+}
+
+export async function deleteFamilyGeneration(
+  id: string,
+  familyId: string,
+  label: string
+): Promise<void> {
+  if (!supabase) throw new Error(getReadableSupabaseError(null));
+  const { error } = await supabase
+    .from('family_generations')
+    .delete()
+    .eq('id', id)
+    .eq('family_id', familyId);
+  if (error) throw new Error(getReadableSupabaseError(error));
+  await logActivity(familyId, 'delete', 'settings', `Menghapus struktur generasi: ${label}`, id);
+}
+
 export async function updateFamilySettings(
+  familyId: string,
   id: string | null,
-  input: Partial<Omit<FamilySettings, 'id' | 'created_at' | 'updated_at'>>
+  input: Partial<Omit<FamilySettings, 'id' | 'family_id' | 'created_at' | 'updated_at'>>
 ): Promise<FamilySettings> {
   if (!supabase) throw new Error(getReadableSupabaseError(null));
 
   const payload: Partial<Omit<FamilySettings, 'id' | 'created_at' | 'updated_at'>> = {
     ...input,
+    family_id: familyId,
   };
 
   if (payload.family_name !== undefined) {
@@ -192,7 +322,7 @@ export async function updateFamilySettings(
     const existingRes = await supabase
       .from('family_settings')
       .select('id')
-      .order('created_at', { ascending: true })
+      .eq('family_id', familyId)
       .limit(1)
       .maybeSingle();
 
@@ -209,6 +339,7 @@ export async function updateFamilySettings(
       .from('family_settings')
       .update(payload)
       .eq('id', targetId)
+      .eq('family_id', familyId)
       .select()
       .maybeSingle();
 
@@ -220,11 +351,12 @@ export async function updateFamilySettings(
 
   if (!saved) {
     const insertPayload = {
+      family_id: familyId,
       family_name: payload.family_name || 'Silsilah Keluarga Besar',
       description: payload.description ?? null,
       logo_url: payload.logo_url ?? null,
       generation_labels: payload.generation_labels || DEFAULT_GENERATION_LABELS,
-      access_mode: payload.access_mode || 'public',
+      access_mode: payload.access_mode || 'private',
     };
 
     const insertRes = await supabase
@@ -239,6 +371,18 @@ export async function updateFamilySettings(
     saved = insertRes.data as FamilySettings;
   }
 
-  await logActivity('update', 'settings', 'Memperbarui pengaturan silsilah keluarga', saved.id);
+  // Sync identity fields back to families row (Admin only RLS permits this)
+  const familyPatch: Partial<Pick<Family, 'name' | 'description' | 'logo_url' | 'allow_public_read'>> = {};
+  if (payload.family_name !== undefined) familyPatch.name = saved.family_name;
+  if (payload.description !== undefined) familyPatch.description = saved.description;
+  if (payload.logo_url !== undefined) familyPatch.logo_url = saved.logo_url;
+  if (payload.access_mode !== undefined) {
+    familyPatch.allow_public_read = payload.access_mode === 'public';
+  }
+  if (Object.keys(familyPatch).length > 0) {
+    await supabase.from('families').update(familyPatch).eq('id', familyId);
+  }
+
+  await logActivity(familyId, 'update', 'settings', 'Memperbarui pengaturan silsilah keluarga', saved.id);
   return saved;
 }

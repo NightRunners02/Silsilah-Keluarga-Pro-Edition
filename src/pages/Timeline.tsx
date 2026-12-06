@@ -9,13 +9,22 @@ import type { EventType, FamilyEvent, FamilyMember } from '../types/family';
 import { eventTypeLabel, formatDateId, getYearFromDate } from '../utils/formatters';
 
 interface TimelineProps {
+  familyId: string | null;
+  canEdit: boolean;
   members: FamilyMember[];
   events: FamilyEvent[];
   onDataChanged: () => void;
   onNotify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
-export function Timeline({ members, events, onDataChanged, onNotify }: TimelineProps) {
+export function Timeline({
+  familyId,
+  canEdit,
+  members,
+  events,
+  onDataChanged,
+  onNotify,
+}: TimelineProps) {
   const [memberFilter, setMemberFilter] = useState<string>('all');
   const [yearFilter, setYearFilter] = useState<string>('all');
 
@@ -74,6 +83,7 @@ export function Timeline({ members, events, onDataChanged, onNotify }: TimelineP
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (!canEdit || !familyId) return;
     if (!title.trim() || !eventDate) {
       onNotify('error', 'Judul dan tanggal peristiwa wajib diisi.');
       return;
@@ -89,10 +99,10 @@ export function Timeline({ members, events, onDataChanged, onNotify }: TimelineP
         member_ids: selectedMemberIds,
       };
       if (editingEvent) {
-        await updateFamilyEvent(editingEvent.id, payload);
+        await updateFamilyEvent(editingEvent.id, familyId, payload);
         onNotify('success', 'Peristiwa sejarah berhasil diperbarui.');
       } else {
-        await createFamilyEvent(payload);
+        await createFamilyEvent(familyId, payload);
         onNotify('success', 'Peristiwa sejarah ditambahkan ke timeline.');
       }
       setShowModal(false);
@@ -114,29 +124,31 @@ export function Timeline({ members, events, onDataChanged, onNotify }: TimelineP
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-serif text-xl font-semibold text-[#1B3B2B]">
+          <h2 className="font-serif text-xl font-semibold text-[#1B3B2B] dark:text-[#ECF1EE]">
             Timeline & Sejarah Keluarga
           </h2>
-          <p className="text-xs text-[#526058]">
+          <p className="text-xs text-[#526058] dark:text-[#9CB0A4]">
             Catatan kronologis kelahiran, pernikahan, pendidikan, karier, kepindahan, hingga reuni keluarga besar.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B3B2B] px-4 py-2 text-xs font-medium text-white hover:bg-[#132B1F]"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>Tambah Peristiwa</span>
-        </button>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B3B2B] px-4 py-2 text-xs font-medium text-white hover:bg-[#132B1F] dark:bg-[#2E5D46]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Tambah Peristiwa</span>
+          </button>
+        )}
       </div>
 
       {/* Filters */}
-      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[#E4DFD5] bg-white p-3.5">
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[#E4DFD5] bg-white p-3.5 dark:border-[#24362C] dark:bg-[#15201A]">
         <select
           value={memberFilter}
           onChange={(e) => setMemberFilter(e.target.value)}
-          className="rounded-lg border border-[#DCD5C9] bg-white px-3 py-1.5 text-xs"
+          className="rounded-lg border border-[#DCD5C9] bg-white px-3 py-1.5 text-xs text-[#1A241E] dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
         >
           <option value="all">Semua Anggota Keluarga</option>
           {members.map((m) => (
@@ -149,7 +161,7 @@ export function Timeline({ members, events, onDataChanged, onNotify }: TimelineP
         <select
           value={yearFilter}
           onChange={(e) => setYearFilter(e.target.value)}
-          className="rounded-lg border border-[#DCD5C9] bg-white px-3 py-1.5 text-xs tabular-nums"
+          className="rounded-lg border border-[#DCD5C9] bg-white px-3 py-1.5 text-xs text-[#1A241E] tabular-nums dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
         >
           <option value="all">Semua Tahun</option>
           {availableYears.map((y) => (
@@ -161,17 +173,19 @@ export function Timeline({ members, events, onDataChanged, onNotify }: TimelineP
       </div>
 
       {filteredEvents.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[#D5CEC2] bg-white py-14 text-center">
-          <CalendarClock className="h-8 w-8 text-[#96A29B]" />
-          <p className="mt-3 font-serif text-base font-semibold text-[#1B3B2B]">
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[#D5CEC2] bg-white py-14 text-center dark:border-[#2B3D33] dark:bg-[#15201A]">
+          <CalendarClock className="h-8 w-8 text-[#96A29B] dark:text-[#688072]" />
+          <p className="mt-3 font-serif text-base font-semibold text-[#1B3B2B] dark:text-[#ECF1EE]">
             Belum Ada Peristiwa Tercatat
           </p>
-          <p className="mt-1 text-xs text-[#6D7B72]">
-            Tambahkan momen penting keluarga agar generasi berikutnya dapat membaca jejak sejarahnya.
+          <p className="mt-1 text-xs text-[#6D7B72] dark:text-[#92A69B]">
+            {canEdit
+              ? 'Tambahkan momen penting keluarga agar generasi berikutnya dapat membaca jejak sejarahnya.'
+              : 'Belum ada catatan peristiwa untuk filter yang dipilih.'}
           </p>
         </div>
       ) : (
-        <div className="relative ml-3 space-y-4 border-l border-[#D5CEC2] pl-6">
+        <div className="relative ml-3 space-y-4 border-l border-[#D5CEC2] pl-6 dark:border-[#2D4035]">
           {filteredEvents.map((ev) => {
             const linkedMembers = (ev.member_ids || [])
               .map((id) => members.find((m) => m.id === id)?.full_name)
@@ -179,66 +193,71 @@ export function Timeline({ members, events, onDataChanged, onNotify }: TimelineP
             return (
               <div
                 key={ev.id}
-                className="relative rounded-xl border border-[#E4DFD5] bg-white p-5"
+                className="relative rounded-xl border border-[#E4DFD5] bg-white p-5 dark:border-[#24362C] dark:bg-[#15201A]"
               >
-                <span className="absolute -left-[31px] top-6 h-3 w-3 rounded-full border-2 border-[#F8F6F1] bg-[#1B3B2B]" />
+                <span className="absolute -left-[31px] top-6 h-3 w-3 rounded-full border-2 border-[#F8F6F1] bg-[#1B3B2B] dark:border-[#0F1713] dark:bg-[#4E9672]" />
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <p className="text-xs font-medium text-[#7A5C43] tabular-nums">
+                    <p className="text-xs font-medium text-[#7A5C43] dark:text-[#D1AA89] tabular-nums">
                       {formatDateId(ev.event_date)} · {eventTypeLabel(ev.event_type)}
                     </p>
-                    <h3 className="mt-1 font-serif text-lg font-semibold text-[#1B3B2B]">
+                    <h3 className="mt-1 font-serif text-lg font-semibold text-[#1B3B2B] dark:text-[#ECF1EE]">
                       {ev.title}
                     </h3>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => openEditModal(ev)}
-                      className="rounded-lg border border-[#DCD5C9] p-1.5 text-[#34423A] hover:bg-[#F3EFE6]"
-                      title="Edit peristiwa"
-                    >
-                      <Edit3 className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          await deleteFamilyEvent(ev.id, ev.title);
-                          onNotify('success', 'Peristiwa dihapus.');
-                          onDataChanged();
-                        } catch (err) {
-                          onNotify(
-                            'error',
-                            err instanceof Error ? err.message : 'Gagal menghapus peristiwa.'
-                          );
-                        }
-                      }}
-                      className="rounded-lg border border-red-200 p-1.5 text-red-700 hover:bg-red-50"
-                      title="Hapus peristiwa"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+                  {canEdit && familyId && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(ev)}
+                        className="rounded-lg border border-[#DCD5C9] p-1.5 text-[#34423A] hover:bg-[#F3EFE6] dark:border-[#2F4237] dark:text-[#D5E1DA] dark:hover:bg-[#1E2E25]"
+                        title="Edit peristiwa"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await deleteFamilyEvent(ev.id, familyId, ev.title);
+                            onNotify('success', 'Peristiwa dihapus.');
+                            onDataChanged();
+                          } catch (err) {
+                            onNotify(
+                              'error',
+                              err instanceof Error ? err.message : 'Gagal menghapus peristiwa.'
+                            );
+                          }
+                        }}
+                        className="rounded-lg border border-red-200 p-1.5 text-red-700 hover:bg-red-50 dark:border-red-900/50 dark:text-red-400 dark:hover:bg-red-950/40"
+                        title="Hapus peristiwa"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {ev.location && (
-                  <p className="mt-2 inline-flex items-center gap-1 text-xs text-[#526058]">
-                    <MapPin className="h-3.5 w-3.5 text-[#7A5C43]" />
+                  <p className="mt-2 inline-flex items-center gap-1 text-xs text-[#526058] dark:text-[#9CB0A4]">
+                    <MapPin className="h-3.5 w-3.5 text-[#7A5C43] dark:text-[#D1AA89]" />
                     <span>{ev.location}</span>
                   </p>
                 )}
 
                 {ev.description && (
-                  <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-[#2C3831]">
+                  <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-[#2C3831] dark:text-[#D5E1DA]">
                     {ev.description}
                   </p>
                 )}
 
                 {linkedMembers.length > 0 && (
-                  <p className="mt-3 border-t border-[#EFEBE3] pt-2.5 text-xs text-[#6D7B72]">
-                    Tokoh terkait: <strong className="text-[#1A241E]">{linkedMembers.join(', ')}</strong>
+                  <p className="mt-3 border-t border-[#EFEBE3] pt-2.5 text-xs text-[#6D7B72] dark:border-[#24362C] dark:text-[#92A69B]">
+                    Tokoh terkait:{' '}
+                    <strong className="text-[#1A241E] dark:text-[#ECF1EE]">
+                      {linkedMembers.join(', ')}
+                    </strong>
                   </p>
                 )}
               </div>
@@ -248,54 +267,60 @@ export function Timeline({ members, events, onDataChanged, onNotify }: TimelineP
       )}
 
       {/* Event Form Modal */}
-      {showModal && (
+      {canEdit && showModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#142019]/55 p-4 backdrop-blur-xs">
           <form
             onSubmit={handleSubmit}
-            className="w-full max-w-lg rounded-2xl border border-[#E4DFD5] bg-white p-6 shadow-2xl space-y-4"
+            className="w-full max-w-lg rounded-2xl border border-[#E4DFD5] bg-white p-6 shadow-2xl space-y-4 dark:border-[#2B3D33] dark:bg-[#15201A]"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-serif text-lg font-semibold text-[#1B3B2B]">
+              <h3 className="font-serif text-lg font-semibold text-[#1B3B2B] dark:text-[#ECF1EE]">
                 {editingEvent ? 'Edit Peristiwa Sejarah' : 'Tambah Peristiwa Keluarga'}
               </h3>
               <button
                 type="button"
                 onClick={() => setShowModal(false)}
-                className="rounded-lg p-1.5 text-[#526058] hover:bg-[#F3EFE6]"
+                className="rounded-lg p-1.5 text-[#526058] hover:bg-[#F3EFE6] dark:text-[#9CB0A4] dark:hover:bg-[#22342B]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#34423A]">Judul Peristiwa *</label>
+              <label className="block text-xs font-medium text-[#34423A] dark:text-[#D5E1DA]">
+                Judul Peristiwa *
+              </label>
               <input
                 type="text"
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Contoh: Reuni Akbar Keluarga Besar di Solo"
-                className="mt-1 w-full rounded-lg border border-[#DCD5C9] px-3 py-2 text-xs focus:border-[#1B3B2B] focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-2 text-xs text-[#1A241E] focus:border-[#1B3B2B] focus:outline-none dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
               />
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="block text-xs font-medium text-[#34423A]">Tanggal *</label>
+                <label className="block text-xs font-medium text-[#34423A] dark:text-[#D5E1DA]">
+                  Tanggal *
+                </label>
                 <input
                   type="date"
                   required
                   value={eventDate}
                   onChange={(e) => setEventDate(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] px-3 py-2 text-xs tabular-nums"
+                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-2 text-xs text-[#1A241E] tabular-nums dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#34423A]">Jenis Peristiwa</label>
+                <label className="block text-xs font-medium text-[#34423A] dark:text-[#D5E1DA]">
+                  Jenis Peristiwa
+                </label>
                 <select
                   value={eventType}
                   onChange={(e) => setEventType(e.target.value as EventType)}
-                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-2 text-xs"
+                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-2 text-xs text-[#1A241E] dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
                 >
                   <option value="birth">Kelahiran</option>
                   <option value="marriage">Pernikahan</option>
@@ -311,31 +336,35 @@ export function Timeline({ members, events, onDataChanged, onNotify }: TimelineP
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#34423A]">Lokasi</label>
+              <label className="block text-xs font-medium text-[#34423A] dark:text-[#D5E1DA]">
+                Lokasi
+              </label>
               <input
                 type="text"
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#DCD5C9] px-3 py-2 text-xs"
+                className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-2 text-xs text-[#1A241E] dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#34423A]">Deskripsi Cerita</label>
+              <label className="block text-xs font-medium text-[#34423A] dark:text-[#D5E1DA]">
+                Deskripsi Cerita
+              </label>
               <textarea
                 rows={3}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#DCD5C9] px-3 py-2 text-xs"
+                className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-2 text-xs text-[#1A241E] dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
               />
             </div>
 
             {members.length > 0 && (
               <div>
-                <label className="block text-xs font-medium text-[#34423A]">
+                <label className="block text-xs font-medium text-[#34423A] dark:text-[#D5E1DA]">
                   Anggota yang Terlibat
                 </label>
-                <div className="mt-1.5 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto rounded-lg border border-[#E4DFD5] p-2">
+                <div className="mt-1.5 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto rounded-lg border border-[#E4DFD5] p-2 dark:border-[#2B3D33]">
                   {members.map((m) => (
                     <button
                       key={m.id}
@@ -343,8 +372,8 @@ export function Timeline({ members, events, onDataChanged, onNotify }: TimelineP
                       onClick={() => toggleMember(m.id)}
                       className={`rounded-md px-2.5 py-1 text-[11px] font-medium ${
                         selectedMemberIds.includes(m.id)
-                          ? 'bg-[#1B3B2B] text-white'
-                          : 'bg-[#F3EFE6] text-[#34423A]'
+                          ? 'bg-[#1B3B2B] text-white dark:bg-[#2E5D46]'
+                          : 'bg-[#F3EFE6] text-[#34423A] dark:bg-[#1E2E25] dark:text-[#D5E1DA]'
                       }`}
                     >
                       {m.full_name}
@@ -358,14 +387,14 @@ export function Timeline({ members, events, onDataChanged, onNotify }: TimelineP
               <button
                 type="button"
                 onClick={() => setShowModal(false)}
-                className="rounded-lg border border-[#DCD5C9] px-4 py-2 text-xs font-medium text-[#34423A]"
+                className="rounded-lg border border-[#DCD5C9] px-4 py-2 text-xs font-medium text-[#34423A] dark:border-[#2F4237] dark:text-[#D5E1DA]"
               >
                 Batal
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B3B2B] px-4 py-2 text-xs font-medium text-white hover:bg-[#132B1F] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B3B2B] px-4 py-2 text-xs font-medium text-white hover:bg-[#132B1F] disabled:opacity-50 dark:bg-[#2E5D46]"
               >
                 {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 <span>{editingEvent ? 'Simpan Perubahan' : 'Simpan Peristiwa'}</span>

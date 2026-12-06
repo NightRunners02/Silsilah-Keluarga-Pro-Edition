@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-serif: "Fraunces", Georgia, serif;
@@ -11,6 +12,11 @@
     font-family: var(--font-sans);
     background-color: #F8F6F1;
     color: #1A241E;
+  }
+
+  .dark body {
+    background-color: #0F1713;
+    color: #ECF1EE;
   }
 
   h1, h2, .font-display {
@@ -37,13 +43,31 @@
   border-radius: 9999px;
 }
 
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(166, 198, 179, 0.25);
+}
+
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(27, 59, 43, 0.32);
 }
 
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(166, 198, 179, 0.42);
+}
+
 /* React Flow visual overrides matching botanical heritage aesthetic */
 .react-flow__attribution {
-  display: none !important;
+  font-size: 10px;
+  border-radius: 6px;
+}
+
+.dark .react-flow__attribution {
+  background: rgba(19, 30, 24, 0.78) !important;
+  color: #9cb0a4 !important;
+}
+
+.dark .react-flow__attribution a {
+  color: #b7d2c2 !important;
 }
 
 .react-flow__controls {
@@ -53,20 +77,41 @@
   overflow: hidden;
 }
 
+.dark .react-flow__controls {
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+}
+
 .react-flow__controls-button {
   background-color: #FFFFFF !important;
   border-bottom: 1px solid rgba(27, 59, 43, 0.08) !important;
   color: #1B3B2B !important;
 }
 
+.dark .react-flow__controls-button {
+  background-color: #16221B !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+  color: #D8E4DD !important;
+  fill: #D8E4DD !important;
+}
+
 .react-flow__controls-button:hover {
   background-color: #F3EFE6 !important;
+}
+
+.dark .react-flow__controls-button:hover {
+  background-color: #213429 !important;
 }
 
 .react-flow__minimap {
   border-radius: 10px !important;
   border: 1px solid rgba(27, 59, 43, 0.12) !important;
   box-shadow: 0 4px 16px rgba(26, 36, 30, 0.06) !important;
+}
+
+.dark .react-flow__minimap {
+  background-color: #131E18 !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
 }
 
 @media print {

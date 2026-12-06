@@ -50,7 +50,8 @@ function resolveMimeType(file: File, ext: string): string {
 export async function uploadFileToSupabase(
   bucket: StorageBucket,
   file: File,
-  folder = 'uploads'
+  folder = 'uploads',
+  familyId?: string | null
 ): Promise<{ url: string; path: string }> {
   if (!supabase) {
     throw new Error('Koneksi Supabase belum terkonfigurasi.');
@@ -72,7 +73,11 @@ export async function uploadFileToSupabase(
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-  const safePath = `${folder}/${uniqueId}.${safeExt}`;
+
+  const cleanFolder = folder.replace(/^\/+|\/+$/g, '');
+  const safePath = familyId
+    ? `${familyId}/${cleanFolder}/${uniqueId}.${safeExt}`
+    : `${cleanFolder}/${uniqueId}.${safeExt}`;
 
   const { error: uploadError } = await supabase.storage.from(bucket).upload(safePath, file, {
     cacheControl: '3600',

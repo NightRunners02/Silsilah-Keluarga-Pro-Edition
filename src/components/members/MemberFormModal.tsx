@@ -17,6 +17,7 @@ export interface PresetRelationContext {
 
 interface MemberFormModalProps {
   open: boolean;
+  familyId: string | null;
   editMember?: FamilyMember | null;
   presetRelation?: PresetRelationContext | null;
   allMembers: FamilyMember[];
@@ -28,6 +29,7 @@ interface MemberFormModalProps {
 
 export function MemberFormModal({
   open,
+  familyId,
   editMember,
   presetRelation,
   allMembers,
@@ -57,7 +59,6 @@ export function MemberFormModal({
   const [photoUrl, setPhotoUrl] = useState('');
   const [customGeneration, setCustomGeneration] = useState<string>('');
 
-  // Quick family linkages during creation
   const [fatherId, setFatherId] = useState('');
   const [motherId, setMotherId] = useState('');
   const [spouseId, setSpouseId] = useState('');
@@ -122,7 +123,6 @@ export function MemberFormModal({
       setPhotoUrl('');
       setCustomGeneration('');
 
-      // Pre-fill based on quick action from tree card
       if (presetRelation?.relationRole === 'child') {
         const target = presetRelation.targetMember;
         if (target.gender === 'female') {
@@ -151,11 +151,11 @@ export function MemberFormModal({
 
   const handlePhotoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || !familyId) return;
     setUploadingPhoto(true);
     setFormError(null);
     try {
-      const { url } = await uploadFileToSupabase('family-photos', file, 'avatars');
+      const { url } = await uploadFileToSupabase('family-photos', file, 'avatars', familyId);
       setPhotoUrl(url);
       onNotify('success', 'Foto profil berhasil diunggah ke Supabase Storage.');
     } catch (err) {
@@ -170,6 +170,11 @@ export function MemberFormModal({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setFormError(null);
+
+    if (!familyId) {
+      setFormError('Pohon keluarga aktif tidak ditemukan.');
+      return;
+    }
 
     if (!fullName.trim()) {
       setFormError('Nama lengkap wajib diisi.');
@@ -218,22 +223,22 @@ export function MemberFormModal({
       };
 
       if (editMember) {
-        const updated = await updateFamilyMember(editMember.id, payload);
+        const updated = await updateFamilyMember(editMember.id, familyId, payload);
         onNotify('success', `Data ${updated.full_name} berhasil diperbarui.`);
         onSaved(updated, false);
         onClose();
       } else {
-        const created = await createFamilyMember(payload);
+        const created = await createFamilyMember(familyId, payload);
 
-        // Create optional parent / spouse linkages right away
         if (fatherId) {
-          await createFamilyRelationship(fatherId, created.id, 'father', null, graph);
+          await createFamilyRelationship(familyId, fatherId, created.id, 'father', null, graph);
         }
         if (motherId && motherId !== fatherId) {
-          await createFamilyRelationship(motherId, created.id, 'mother', null, graph);
+          await createFamilyRelationship(familyId, motherId, created.id, 'mother', null, graph);
         }
         if (spouseId) {
           await createFamilyMarriage(
+            familyId,
             {
               person_one_id: spouseId,
               person_two_id: created.id,
@@ -247,6 +252,7 @@ export function MemberFormModal({
         }
         if (presetRelation?.relationRole === 'father' || presetRelation?.relationRole === 'mother') {
           await createFamilyRelationship(
+            familyId,
             created.id,
             presetRelation.targetMember.id,
             presetRelation.relationRole,
@@ -278,39 +284,39 @@ export function MemberFormModal({
       : `Tambah Orang Tua untuk ${presetRelation.targetMember.full_name}`
     : 'Tambah Anggota Keluarga Baru';
 
+  const inputCls =
+    'mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-2 text-sm text-[#1A241E] focus:border-[#1B3B2B] focus:outline-none dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]';
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#142019]/55 p-3 backdrop-blur-xs md:p-6">
-      <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#E4DFD5] bg-white shadow-2xl">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#E4DFD5] bg-[#FAF7F0] px-6 py-4">
+      <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#E4DFD5] bg-white shadow-2xl dark:border-[#283B31] dark:bg-[#15201A]">
+        <div className="flex items-center justify-between border-b border-[#E4DFD5] bg-[#FAF7F0] px-6 py-4 dark:border-[#24362C] dark:bg-[#18261F]">
           <div>
-            <h2 className="font-serif text-xl font-semibold text-[#1B3B2B]">{title}</h2>
-            <p className="mt-0.5 text-xs text-[#64726A]">
+            <h2 className="font-serif text-xl font-semibold text-[#1B3B2B] dark:text-[#ECF1EE]">{title}</h2>
+            <p className="mt-0.5 text-xs text-[#64726A] dark:text-[#9CB0A4]">
               Lengkapi identitas, relasi keluarga, dan riwayat hidup anggota.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-2 text-[#526058] hover:bg-[#EDE7DA]"
+            className="rounded-lg p-2 text-[#526058] hover:bg-[#EDE7DA] dark:text-[#9CB0A4] dark:hover:bg-[#24372D]"
             aria-label="Tutup formulir"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        {/* Form Body */}
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-6">
           {formError && (
-            <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800">
+            <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-200">
               {formError}
             </div>
           )}
 
-          {/* Photo + Core Identity */}
           <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
             <div className="flex flex-col items-center gap-2.5 sm:w-36 shrink-0">
-              <div className="flex h-28 w-28 items-center justify-center overflow-hidden rounded-2xl border border-[#DCD5C9] bg-[#F4F0E7]">
+              <div className="flex h-28 w-28 items-center justify-center overflow-hidden rounded-2xl border border-[#DCD5C9] bg-[#F4F0E7] dark:border-[#2F4237] dark:bg-[#1C2A22]">
                 {isSafeHttpUrl(photoUrl) ? (
                   <img
                     src={photoUrl}
@@ -322,7 +328,7 @@ export function MemberFormModal({
                   <UserRound className="h-10 w-10 text-[#96A29B]" />
                 )}
               </div>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#D5CEC2] bg-white px-3 py-1.5 text-xs font-medium text-[#1B3B2B] hover:bg-[#F3EFE6]">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#D5CEC2] bg-white px-3 py-1.5 text-xs font-medium text-[#1B3B2B] hover:bg-[#F3EFE6] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#9EDBBA]">
                 {uploadingPhoto ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
@@ -341,7 +347,7 @@ export function MemberFormModal({
 
             <div className="grid flex-1 grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-[#34423A]">
+                <label className="block text-xs font-semibold text-[#34423A] dark:text-[#D5E1DA]">
                   Nama Lengkap *
                 </label>
                 <input
@@ -350,12 +356,12 @@ export function MemberFormModal({
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="Contoh: H. Ahmad Wijaya"
-                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3.5 py-2 text-sm text-[#1A241E] focus:border-[#1B3B2B] focus:outline-none"
+                  className={inputCls}
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#34423A]">
+                <label className="block text-xs font-semibold text-[#34423A] dark:text-[#D5E1DA]">
                   Nama Panggilan
                 </label>
                 <input
@@ -363,18 +369,18 @@ export function MemberFormModal({
                   value={nickname}
                   onChange={(e) => setNickname(e.target.value)}
                   placeholder="Contoh: Pak Ahmad"
-                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3.5 py-2 text-sm text-[#1A241E] focus:border-[#1B3B2B] focus:outline-none"
+                  className={inputCls}
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#34423A]">
+                <label className="block text-xs font-semibold text-[#34423A] dark:text-[#D5E1DA]">
                   Jenis Kelamin *
                 </label>
                 <select
                   value={gender}
                   onChange={(e) => setGender(e.target.value as Gender)}
-                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3.5 py-2 text-sm text-[#1A241E] focus:border-[#1B3B2B] focus:outline-none"
+                  className={inputCls}
                 >
                   <option value="male">Laki-laki</option>
                   <option value="female">Perempuan</option>
@@ -384,39 +390,38 @@ export function MemberFormModal({
             </div>
           </div>
 
-          {/* Birth & Death */}
-          <div className="border-t border-[#ECE7DD] pt-5">
-            <h3 className="text-xs font-semibold tracking-wide text-[#7A5C43]">
+          <div className="border-t border-[#ECE7DD] pt-5 dark:border-[#24362C]">
+            <h3 className="text-xs font-semibold tracking-wide text-[#7A5C43] dark:text-[#D1AA89]">
               Kelahiran & Status Kehidupan
             </h3>
             <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
-                <label className="block text-xs font-medium text-[#49574F]">Tempat Lahir</label>
+                <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">Tempat Lahir</label>
                 <input
                   type="text"
                   value={birthPlace}
                   onChange={(e) => setBirthPlace(e.target.value)}
                   placeholder="Kota / Kabupaten"
-                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] px-3 py-2 text-sm focus:border-[#1B3B2B] focus:outline-none"
+                  className={inputCls}
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#49574F]">Tanggal Lahir</label>
+                <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">Tanggal Lahir</label>
                 <input
                   type="date"
                   value={birthDate}
                   onChange={(e) => setBirthDate(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] px-3 py-2 text-sm tabular-nums focus:border-[#1B3B2B] focus:outline-none"
+                  className={`${inputCls} tabular-nums`}
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#49574F]">
+                <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">
                   Status Kehidupan
                 </label>
                 <select
                   value={isAlive ? 'alive' : 'deceased'}
                   onChange={(e) => setIsAlive(e.target.value === 'alive')}
-                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-2 text-sm focus:border-[#1B3B2B] focus:outline-none"
+                  className={inputCls}
                 >
                   <option value="alive">Masih Hidup</option>
                   <option value="deceased">Telah Meninggal</option>
@@ -426,18 +431,18 @@ export function MemberFormModal({
               {!isAlive && (
                 <>
                   <div>
-                    <label className="block text-xs font-medium text-[#49574F]">
+                    <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">
                       Tanggal Meninggal
                     </label>
                     <input
                       type="date"
                       value={deathDate}
                       onChange={(e) => setDeathDate(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#DCD5C9] px-3 py-2 text-sm tabular-nums focus:border-[#1B3B2B] focus:outline-none"
+                      className={`${inputCls} tabular-nums`}
                     />
                   </div>
                   <div className="sm:col-span-2">
-                    <label className="block text-xs font-medium text-[#49574F]">
+                    <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">
                       Tempat Meninggal / Dimakamkan
                     </label>
                     <input
@@ -445,7 +450,7 @@ export function MemberFormModal({
                       value={deathPlace}
                       onChange={(e) => setDeathPlace(e.target.value)}
                       placeholder="Kota / Lokasi pemakaman"
-                      className="mt-1 w-full rounded-lg border border-[#DCD5C9] px-3 py-2 text-sm focus:border-[#1B3B2B] focus:outline-none"
+                      className={inputCls}
                     />
                   </div>
                 </>
@@ -453,22 +458,21 @@ export function MemberFormModal({
             </div>
           </div>
 
-          {/* Family Connection (only on create, or via custom generation override) */}
-          <div className="border-t border-[#ECE7DD] pt-5">
-            <h3 className="text-xs font-semibold tracking-wide text-[#7A5C43]">
+          <div className="border-t border-[#ECE7DD] pt-5 dark:border-[#24362C]">
+            <h3 className="text-xs font-semibold tracking-wide text-[#7A5C43] dark:text-[#D1AA89]">
               Keterkaitan Keluarga & Generasi
             </h3>
             <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
               {!editMember && (
                 <>
                   <div>
-                    <label className="block text-xs font-medium text-[#49574F]">
+                    <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">
                       Ayah (Opsional)
                     </label>
                     <select
                       value={fatherId}
                       onChange={(e) => setFatherId(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-2 text-sm focus:border-[#1B3B2B] focus:outline-none"
+                      className={inputCls}
                     >
                       <option value="">— Tidak diketahui / Atur nanti —</option>
                       {allMembers
@@ -481,13 +485,13 @@ export function MemberFormModal({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-[#49574F]">
+                    <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">
                       Ibu (Opsional)
                     </label>
                     <select
                       value={motherId}
                       onChange={(e) => setMotherId(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-2 text-sm focus:border-[#1B3B2B] focus:outline-none"
+                      className={inputCls}
                     >
                       <option value="">— Tidak diketahui / Atur nanti —</option>
                       {allMembers
@@ -500,13 +504,13 @@ export function MemberFormModal({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-[#49574F]">
+                    <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">
                       Pasangan (Opsional)
                     </label>
                     <select
                       value={spouseId}
                       onChange={(e) => setSpouseId(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-2 text-sm focus:border-[#1B3B2B] focus:outline-none"
+                      className={inputCls}
                     >
                       <option value="">— Tidak ada / Atur nanti —</option>
                       {allMembers.map((m) => (
@@ -519,7 +523,7 @@ export function MemberFormModal({
                 </>
               )}
               <div>
-                <label className="block text-xs font-medium text-[#49574F]">
+                <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">
                   Penyesuaian Nomor Generasi (Opsional)
                 </label>
                 <input
@@ -529,146 +533,143 @@ export function MemberFormModal({
                   value={customGeneration}
                   onChange={(e) => setCustomGeneration(e.target.value)}
                   placeholder="Otomatis dari relasi jika dikosongkan"
-                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] px-3 py-2 text-sm tabular-nums focus:border-[#1B3B2B] focus:outline-none"
+                  className={`${inputCls} tabular-nums`}
                 />
               </div>
             </div>
           </div>
 
-          {/* Additional Info */}
-          <div className="border-t border-[#ECE7DD] pt-5">
-            <h3 className="text-xs font-semibold tracking-wide text-[#7A5C43]">
+          <div className="border-t border-[#ECE7DD] pt-5 dark:border-[#24362C]">
+            <h3 className="text-xs font-semibold tracking-wide text-[#7A5C43] dark:text-[#D1AA89]">
               Profesi, Kontak & Domisili
             </h3>
             <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
-                <label className="block text-xs font-medium text-[#49574F]">Pekerjaan</label>
+                <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">Pekerjaan</label>
                 <input
                   type="text"
                   value={occupation}
                   onChange={(e) => setOccupation(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] px-3 py-2 text-sm focus:border-[#1B3B2B] focus:outline-none"
+                  className={inputCls}
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#49574F]">Pendidikan</label>
+                <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">Pendidikan</label>
                 <input
                   type="text"
                   value={education}
                   onChange={(e) => setEducation(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] px-3 py-2 text-sm focus:border-[#1B3B2B] focus:outline-none"
+                  className={inputCls}
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#49574F]">
+                <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">
                   Agama (Opsional)
                 </label>
                 <input
                   type="text"
                   value={religion}
                   onChange={(e) => setReligion(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] px-3 py-2 text-sm focus:border-[#1B3B2B] focus:outline-none"
+                  className={inputCls}
                 />
               </div>
               <div className="sm:col-span-3">
-                <label className="block text-xs font-medium text-[#49574F]">
+                <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">
                   Alamat / Domisili
                 </label>
                 <input
                   type="text"
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] px-3 py-2 text-sm focus:border-[#1B3B2B] focus:outline-none"
+                  className={inputCls}
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#49574F]">
+                <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">
                   Telepon (Opsional)
                 </label>
                 <input
                   type="text"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] px-3 py-2 text-sm tabular-nums focus:border-[#1B3B2B] focus:outline-none"
+                  className={`${inputCls} tabular-nums`}
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-[#49574F]">
+                <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">
                   Email (Opsional)
                 </label>
                 <input
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] px-3 py-2 text-sm focus:border-[#1B3B2B] focus:outline-none"
+                  className={inputCls}
                 />
               </div>
             </div>
           </div>
 
-          {/* Biography & Stories */}
-          <div className="border-t border-[#ECE7DD] pt-5 space-y-4">
-            <h3 className="text-xs font-semibold tracking-wide text-[#7A5C43]">
+          <div className="border-t border-[#ECE7DD] pt-5 space-y-4 dark:border-[#24362C]">
+            <h3 className="text-xs font-semibold tracking-wide text-[#7A5C43] dark:text-[#D1AA89]">
               Biografi, Cerita Kehidupan & Catatan
             </h3>
             <div>
-              <label className="block text-xs font-medium text-[#49574F]">Biografi Singkat</label>
+              <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">Biografi Singkat</label>
               <textarea
                 rows={2}
                 value={biography}
                 onChange={(e) => setBiography(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#DCD5C9] px-3 py-2 text-sm focus:border-[#1B3B2B] focus:outline-none"
+                className={inputCls}
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-[#49574F]">Cerita Kehidupan</label>
+              <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">Cerita Kehidupan</label>
               <textarea
                 rows={3}
                 value={lifeStory}
                 onChange={(e) => setLifeStory(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#DCD5C9] px-3 py-2 text-sm focus:border-[#1B3B2B] focus:outline-none"
+                className={inputCls}
               />
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label className="block text-xs font-medium text-[#49574F]">
+                <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">
                   Prestasi / Pencapaian
                 </label>
                 <textarea
                   rows={2}
                   value={achievements}
                   onChange={(e) => setAchievements(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] px-3 py-2 text-sm focus:border-[#1B3B2B] focus:outline-none"
+                  className={inputCls}
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#49574F]">
+                <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">
                   Catatan Keluarga
                 </label>
                 <textarea
                   rows={2}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] px-3 py-2 text-sm focus:border-[#1B3B2B] focus:outline-none"
+                  className={inputCls}
                 />
               </div>
             </div>
           </div>
 
-          {/* Actions */}
-          <div className="flex items-center justify-end gap-2.5 border-t border-[#ECE7DD] pt-4">
+          <div className="flex items-center justify-end gap-2.5 border-t border-[#ECE7DD] pt-4 dark:border-[#24362C]">
             <button
               type="button"
               onClick={onClose}
               disabled={saving}
-              className="rounded-lg border border-[#D9D2C5] bg-white px-4 py-2 text-sm font-medium text-[#34423A] hover:bg-[#F8F6F1]"
+              className="rounded-lg border border-[#D9D2C5] bg-white px-4 py-2 text-sm font-medium text-[#34423A] hover:bg-[#F8F6F1] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#D5E1DA]"
             >
               Batal
             </button>
             <button
               type="submit"
               disabled={saving || uploadingPhoto}
-              className="inline-flex items-center gap-2 rounded-lg bg-[#1B3B2B] px-5 py-2 text-sm font-medium text-white hover:bg-[#132B1F] disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-lg bg-[#1B3B2B] px-5 py-2 text-sm font-medium text-white hover:bg-[#132B1F] disabled:opacity-50 dark:bg-[#2E5D46]"
             >
               {saving && <Loader2 className="h-4 w-4 animate-spin" />}
               <span>{editMember ? 'Simpan Perubahan' : 'Simpan Anggota'}</span>

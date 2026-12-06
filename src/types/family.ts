@@ -1,5 +1,7 @@
 export type Gender = 'male' | 'female' | 'other';
 
+export type UserRole = 'admin' | 'kepala_keluarga' | 'anggota' | 'guest_viewer';
+
 export type RelationshipType =
   | 'father'
   | 'mother'
@@ -43,8 +45,56 @@ export type DocumentType =
   | 'archive'
   | 'other';
 
+export interface Family {
+  id: string;
+  name: string;
+  slug: string | null;
+  description: string | null;
+  logo_url: string | null;
+  head_member_id: string | null;
+  head_name: string | null;
+  allow_public_read: boolean;
+  is_default: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FamilyGeneration {
+  id: string;
+  family_id: string;
+  generation_number: number;
+  label: string;
+  description: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AppUser {
+  id: string;
+  family_id: string | null;
+  member_id: string | null;
+  role: 'admin' | 'kepala_keluarga' | 'anggota';
+  full_name: string;
+  username: string | null;
+  email: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AuthUserSession {
+  id: string | null;
+  role: UserRole;
+  full_name: string;
+  email: string | null;
+  username: string | null;
+  family_id: string | null;
+  member_id: string | null;
+}
+
 export interface FamilyMember {
   id: string;
+  family_id: string;
   full_name: string;
   nickname: string | null;
   gender: Gender;
@@ -71,6 +121,7 @@ export interface FamilyMember {
 
 export interface FamilyRelationship {
   id: string;
+  family_id: string;
   person_id: string;
   related_person_id: string;
   relationship_type: RelationshipType;
@@ -80,6 +131,7 @@ export interface FamilyRelationship {
 
 export interface FamilyMarriage {
   id: string;
+  family_id: string;
   person_one_id: string;
   person_two_id: string;
   marriage_date: string | null;
@@ -92,6 +144,7 @@ export interface FamilyMarriage {
 
 export interface FamilyEvent {
   id: string;
+  family_id: string;
   title: string;
   description: string | null;
   event_date: string;
@@ -104,6 +157,7 @@ export interface FamilyEvent {
 
 export interface FamilyEventMember {
   id: string;
+  family_id: string;
   event_id: string;
   member_id: string;
   created_at: string;
@@ -111,6 +165,7 @@ export interface FamilyEventMember {
 
 export interface FamilyGalleryItem {
   id: string;
+  family_id: string;
   title: string;
   description: string | null;
   image_url: string;
@@ -122,12 +177,14 @@ export interface FamilyGalleryItem {
 
 export interface FamilyGalleryMember {
   id: string;
+  family_id: string;
   gallery_id: string;
   member_id: string;
 }
 
 export interface FamilyDocument {
   id: string;
+  family_id: string;
   member_id: string | null;
   document_name: string;
   document_type: DocumentType;
@@ -139,6 +196,7 @@ export interface FamilyDocument {
 
 export interface FamilySettings {
   id: string;
+  family_id: string;
   family_name: string;
   description: string | null;
   logo_url: string | null;
@@ -150,6 +208,8 @@ export interface FamilySettings {
 
 export interface FamilyActivityLog {
   id: string;
+  family_id: string;
+  actor_name?: string | null;
   action_type: 'create' | 'update' | 'delete';
   entity_type: 'member' | 'relationship' | 'marriage' | 'event' | 'gallery' | 'document' | 'settings';
   entity_id: string | null;
@@ -186,4 +246,5 @@ export type NavSection =
   | 'generations'
   | 'gallery'
   | 'timeline'
-  | 'settings';
+  | 'settings'
+  | 'admin';

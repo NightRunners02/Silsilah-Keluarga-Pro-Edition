@@ -10,7 +10,9 @@ export interface ToastMessage {
 }
 
 const EMPTY_DATASET: FullFamilyDataset = {
+  family: null,
   members: [],
+  generations: [],
   relationships: [],
   marriages: [],
   events: [],
@@ -21,7 +23,9 @@ const EMPTY_DATASET: FullFamilyDataset = {
 };
 
 const REALTIME_TABLES = [
+  'families',
   'family_members',
+  'family_generations',
   'family_relationships',
   'family_marriages',
   'family_events',
@@ -33,13 +37,14 @@ const REALTIME_TABLES = [
   'family_activity_logs',
 ] as const;
 
-export function useFamilyData() {
+export function useFamilyData(activeFamilyId: string | null) {
   const [data, setData] = useState<FullFamilyDataset>(EMPTY_DATASET);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const realtimeSubscribedRef = useRef<boolean>(false);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const broadcastChannelRef = useRef<ReturnType<NonNullable<typeof supabase>['channel']> | null>(null);
 
   const notify = useCallback((type: ToastMessage['type'], message: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -53,25 +58,43 @@ export function useFamilyData() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const refreshData = useCallback(async (silent = false) => {
-    if (!isSupabaseConfigured) {
-      setLoading(false);
-      setError('Konfigurasi VITE_SUPABASE_ANON_KEY belum ditemukan di environment.');
-      return;
-    }
+  const refreshData = useCallback(
+    async (silent = false, broadcastPing = false) => {
+      if (!isSupabaseConfigured) {
+        setLoading(false);
+        setError('Konfigurasi VITE_SUPABASE_ANON_KEY belum ditemukan di environment.');
+        return;
+      }
 
-    if (!silent) setLoading(true);
-    try {
-      const fresh = await fetchAllFamilyData();
-      setData(fresh);
-      setError(null);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal memuat data keluarga dari Supabase.';
-      setError(msg);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+      if (!activeFamilyId) {
+        setData(EMPTY_DATASET);
+        setLoading(false);
+        setError(null);
+        return;
+      }
+
+      if (!silent) setLoading(true);
+      try {
+        const fresh = await fetchAllFamilyData(activeFamilyId);
+        setData(fresh);
+        setError(null);
+
+        if (broadcastPing && broadcastChannelRef.current) {
+          broadcastChannelRef.current.send({
+            type: 'broadcast',
+            event: 'family_updated',
+            payload: { familyId: activeFamilyId, ts: Date.now() },
+          });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Gagal memuat data keluarga dari Supabase.';
+        setError(msg);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [activeFamilyId]
+  );
 
   const scheduleSilentRefresh = useCallback(() => {
     if (debounceTimerRef.current) {
@@ -79,24 +102,33 @@ export function useFamilyData() {
     }
     debounceTimerRef.current = setTimeout(() => {
       debounceTimerRef.current = null;
-      refreshData(true);
+      refreshData(true, false);
     }, 250);
   }, [refreshData]);
 
   useEffect(() => {
-    refreshData(false);
+    refreshData(false, false);
   }, [refreshData]);
 
-  // Real-time synchronization via Supabase Realtime across all Vercel clients & tabs
+  // Real-time synchronization scoped strictly by activeFamilyId
   useEffect(() => {
-    if (!supabase || !isSupabaseConfigured) return;
+    if (!supabase || !isSupabaseConfigured || !activeFamilyId) return;
 
-    const channel = supabase.channel('family-tree-realtime');
+    const channel = supabase.channel(`family-tree-sync-${activeFamilyId}`);
+    broadcastChannelRef.current = channel;
+
+    channel.on('broadcast', { event: 'family_updated' }, () => {
+      scheduleSilentRefresh();
+    });
 
     for (const table of REALTIME_TABLES) {
-      channel.on('postgres_changes', { event: '*', schema: 'public', table }, () => {
-        scheduleSilentRefresh();
-      });
+      channel.on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table },
+        () => {
+          scheduleSilentRefresh();
+        }
+      );
     }
 
     channel.subscribe((status) => {
@@ -116,12 +148,12 @@ export function useFamilyData() {
     window.addEventListener('online', handleVisibilityOrOnline);
     document.addEventListener('visibilitychange', handleVisibilityOrOnline);
 
-    // Fallback sync when tab is visible if WebSocket connection is temporarily interrupted
+    // Periodic sync fallback so RLS-protected private updates stay fresh across browsers
     const fallbackTimer = setInterval(() => {
-      if (document.visibilityState === 'visible' && !realtimeSubscribedRef.current) {
-        refreshData(true);
+      if (document.visibilityState === 'visible') {
+        refreshData(true, false);
       }
-    }, 20000);
+    }, 15000);
 
     return () => {
       if (debounceTimerRef.current) {
@@ -133,9 +165,10 @@ export function useFamilyData() {
       window.removeEventListener('online', handleVisibilityOrOnline);
       document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
       realtimeSubscribedRef.current = false;
+      broadcastChannelRef.current = null;
       supabase?.removeChannel(channel);
     };
-  }, [refreshData, scheduleSilentRefresh]);
+  }, [activeFamilyId, refreshData, scheduleSilentRefresh]);
 
   const kinshipGraph: KinshipGraph = useMemo(
     () => buildKinshipGraph(data.members, data.relationships, data.marriages),

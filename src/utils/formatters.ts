@@ -103,6 +103,10 @@ export function marriageStatusLabel(status: string): string {
   switch (status) {
     case 'married':
       return 'Menikah';
+    case 'recorded_partner':
+      return 'Pasangan Tercatat';
+    case 'unmarried':
+      return 'Belum Menikah';
     case 'divorced':
       return 'Bercerai';
     case 'widowed':

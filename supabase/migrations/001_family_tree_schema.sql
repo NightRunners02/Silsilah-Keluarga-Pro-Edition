@@ -1,16 +1,22 @@
 -- ============================================================================
--- SILSILAH KELUARGA (INTERACTIVE FAMILY TREE) — SKEMA SQL TERPADU & AMAN
+-- SILSILAH KELUARGA — SKEMA SQL TERPADU, MULTI-KELUARGA & RBAC RLS SUPABASE
 -- ============================================================================
--- Satu skrip lengkap untuk instalasi baru maupun pembaruan database/RLS/Storage.
--- Disusun tanpa operasi destruktif dan mengaktifkan RLS secara eksplisit pada
--- setiap tabel agar langsung dapat dijalankan di Supabase SQL Editor:
+-- Skrip migrasi aman (idempoten & non-destruktif):
+-- - Tidak menghapus tabel, kolom, maupun data yang sudah ada.
+-- - Mengaktifkan Row Level Security (RLS) secara eksplisit pada seluruh tabel.
+-- - Menambahkan pemisahan pohon keluarga berbasis `family_id`.
+-- - Mengimplementasikan autentikasi & hak akses berbasis peran di database:
+--   1. Admin          : kelola seluruh keluarga, user, kepala keluarga, generasi & pengaturan
+--   2. Kepala Keluarga: kelola penuh hanya keluarga yang menjadi tanggung jawabnya
+--   3. Anggota / Tamu : hanya baca (read-only) untuk keluarganya masing-masing
+-- Jalankan di Supabase SQL Editor:
 -- https://supabase.com/dashboard/project/nmlnpxjsdfbeidwgnrnv/sql/new
 -- ============================================================================
 
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
 -- ============================================================================
--- 1. FUNGSI TRIGGER (SECURITY DEFINER AGAR AMAN TERHADAP RLS)
+-- 1. FUNGSI TRIGGER DASAR
 -- ============================================================================
 CREATE OR REPLACE FUNCTION public.set_updated_at()
 RETURNS TRIGGER
@@ -25,12 +31,54 @@ END;
 $$;
 
 -- ============================================================================
--- 2. TABEL UTAMA, KOLOM TAMBAHAN, TRIGGER & RLS EKSPLISIT
+-- 2. TABEL KELUARGA (PEMISAHAN POHON KELUARGA)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.families (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name TEXT NOT NULL CHECK (char_length(trim(name)) BETWEEN 1 AND 200),
+  slug TEXT UNIQUE,
+  description TEXT CHECK (description IS NULL OR char_length(description) <= 3000),
+  logo_url TEXT CHECK (logo_url IS NULL OR char_length(logo_url) <= 2000),
+  head_member_id UUID,
+  head_name TEXT CHECK (head_name IS NULL OR char_length(head_name) <= 200),
+  allow_public_read BOOLEAN NOT NULL DEFAULT TRUE,
+  is_default BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE public.families ENABLE ROW LEVEL SECURITY;
+
+CREATE INDEX IF NOT EXISTS idx_families_is_default ON public.families (is_default);
+
+CREATE OR REPLACE TRIGGER trg_families_updated_at
+  BEFORE UPDATE ON public.families
+  FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+-- Pastikan minimal ada 1 keluarga bawaan tanpa menghapus data lama
+INSERT INTO public.families (name, slug, description, allow_public_read, is_default)
+SELECT
+  COALESCE(
+    (SELECT fs.family_name FROM public.family_settings fs ORDER BY fs.created_at ASC LIMIT 1),
+    'Silsilah Keluarga Besar'
+  ),
+  'keluarga-utama',
+  COALESCE(
+    (SELECT fs.description FROM public.family_settings fs ORDER BY fs.created_at ASC LIMIT 1),
+    'Pustaka dokumentasi nasab, sejarah, dan memori lintas generasi.'
+  ),
+  TRUE,
+  TRUE
+WHERE NOT EXISTS (SELECT 1 FROM public.families);
+
+-- ============================================================================
+-- 3. TABEL DATA KELUARGA + KOLOM family_id + BACKFILL AMAN
 -- ============================================================================
 
 -- A. family_members
 CREATE TABLE IF NOT EXISTS public.family_members (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  family_id UUID REFERENCES public.families(id) ON DELETE CASCADE,
   full_name TEXT NOT NULL CHECK (char_length(trim(full_name)) BETWEEN 1 AND 200),
   nickname TEXT CHECK (nickname IS NULL OR char_length(nickname) <= 100),
   gender TEXT NOT NULL CHECK (gender IN ('male', 'female', 'other')) DEFAULT 'male',
@@ -59,6 +107,7 @@ CREATE TABLE IF NOT EXISTS public.family_members (
 );
 
 ALTER TABLE public.family_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.family_members ADD COLUMN IF NOT EXISTS family_id UUID REFERENCES public.families(id) ON DELETE CASCADE;
 ALTER TABLE public.family_members ADD COLUMN IF NOT EXISTS nickname TEXT;
 ALTER TABLE public.family_members ADD COLUMN IF NOT EXISTS death_place TEXT;
 ALTER TABLE public.family_members ADD COLUMN IF NOT EXISTS religion TEXT;
@@ -75,6 +124,11 @@ ALTER TABLE public.family_members ADD COLUMN IF NOT EXISTS photo_url TEXT;
 ALTER TABLE public.family_members ADD COLUMN IF NOT EXISTS custom_generation INTEGER;
 ALTER TABLE public.family_members ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
+UPDATE public.family_members
+SET family_id = (SELECT id FROM public.families ORDER BY is_default DESC, created_at ASC LIMIT 1)
+WHERE family_id IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_family_members_family_id ON public.family_members (family_id);
 CREATE INDEX IF NOT EXISTS idx_family_members_full_name ON public.family_members (full_name);
 CREATE INDEX IF NOT EXISTS idx_family_members_birth_date ON public.family_members (birth_date);
 CREATE INDEX IF NOT EXISTS idx_family_members_gender ON public.family_members (gender);
@@ -84,9 +138,30 @@ CREATE OR REPLACE TRIGGER trg_family_members_updated_at
   BEFORE UPDATE ON public.family_members
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
--- B. family_relationships
+-- B. family_generations (Struktur generasi per keluarga)
+CREATE TABLE IF NOT EXISTS public.family_generations (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  family_id UUID NOT NULL REFERENCES public.families(id) ON DELETE CASCADE,
+  generation_number INTEGER NOT NULL CHECK (generation_number >= 1 AND generation_number <= 30),
+  label TEXT NOT NULL CHECK (char_length(trim(label)) BETWEEN 1 AND 150),
+  description TEXT CHECK (description IS NULL OR char_length(description) <= 1000),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT uq_family_generation_num UNIQUE (family_id, generation_number)
+);
+
+ALTER TABLE public.family_generations ENABLE ROW LEVEL SECURITY;
+
+CREATE INDEX IF NOT EXISTS idx_family_generations_family_id ON public.family_generations (family_id, generation_number);
+
+CREATE OR REPLACE TRIGGER trg_family_generations_updated_at
+  BEFORE UPDATE ON public.family_generations
+  FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+-- C. family_relationships
 CREATE TABLE IF NOT EXISTS public.family_relationships (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  family_id UUID REFERENCES public.families(id) ON DELETE CASCADE,
   person_id UUID NOT NULL REFERENCES public.family_members(id) ON DELETE CASCADE,
   related_person_id UUID NOT NULL REFERENCES public.family_members(id) ON DELETE CASCADE,
   relationship_type TEXT NOT NULL CHECK (
@@ -111,7 +186,16 @@ CREATE TABLE IF NOT EXISTS public.family_relationships (
 );
 
 ALTER TABLE public.family_relationships ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.family_relationships ADD COLUMN IF NOT EXISTS family_id UUID REFERENCES public.families(id) ON DELETE CASCADE;
 
+UPDATE public.family_relationships r
+SET family_id = COALESCE(
+  (SELECT m.family_id FROM public.family_members m WHERE m.id = r.person_id),
+  (SELECT id FROM public.families ORDER BY is_default DESC, created_at ASC LIMIT 1)
+)
+WHERE r.family_id IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_rel_family_id ON public.family_relationships (family_id);
 CREATE INDEX IF NOT EXISTS idx_rel_person_id ON public.family_relationships (person_id);
 CREATE INDEX IF NOT EXISTS idx_rel_related_person_id ON public.family_relationships (related_person_id);
 CREATE INDEX IF NOT EXISTS idx_rel_type ON public.family_relationships (relationship_type);
@@ -124,18 +208,88 @@ SET search_path = public
 AS $$
 DECLARE
   has_cycle BOOLEAN;
+  has_dup BOOLEAN;
+  f1 UUID;
+  f2 UUID;
 BEGIN
+  SELECT family_id INTO f1 FROM public.family_members WHERE id = NEW.person_id;
+  SELECT family_id INTO f2 FROM public.family_members WHERE id = NEW.related_person_id;
+
+  IF f1 IS NULL OR f2 IS NULL OR f1 <> f2 THEN
+    RAISE EXCEPTION 'Relasi ditolak: kedua anggota harus berasal dari pohon keluarga yang sama.';
+  END IF;
+
+  NEW.family_id := f1;
+
+  -- Cegah duplikasi relasi pasangan simetris (spouse / husband / wife) di kedua arah
+  IF NEW.relationship_type IN ('spouse', 'husband', 'wife') THEN
+    SELECT EXISTS (
+      SELECT 1
+      FROM public.family_relationships r
+      WHERE r.family_id = f1
+        AND r.id <> COALESCE(NEW.id, '00000000-0000-0000-0000-000000000000'::uuid)
+        AND r.relationship_type IN ('spouse', 'husband', 'wife')
+        AND (
+          (r.person_id = NEW.person_id AND r.related_person_id = NEW.related_person_id)
+          OR (r.person_id = NEW.related_person_id AND r.related_person_id = NEW.person_id)
+        )
+    ) INTO has_dup;
+
+    IF has_dup THEN
+      RAISE EXCEPTION 'Relasi pasangan antara kedua anggota ini sudah tercatat.';
+    END IF;
+  END IF;
+
+  -- Cegah duplikasi relasi saudara simetris
+  IF NEW.relationship_type = 'sibling' THEN
+    SELECT EXISTS (
+      SELECT 1
+      FROM public.family_relationships r
+      WHERE r.family_id = f1
+        AND r.id <> COALESCE(NEW.id, '00000000-0000-0000-0000-000000000000'::uuid)
+        AND r.relationship_type = 'sibling'
+        AND (
+          (r.person_id = NEW.person_id AND r.related_person_id = NEW.related_person_id)
+          OR (r.person_id = NEW.related_person_id AND r.related_person_id = NEW.person_id)
+        )
+    ) INTO has_dup;
+
+    IF has_dup THEN
+      RAISE EXCEPTION 'Relasi saudara kandung antara kedua anggota ini sudah tercatat.';
+    END IF;
+  END IF;
+
   IF NEW.relationship_type IN ('father', 'mother', 'parent', 'adoptive_parent', 'guardian') THEN
+    -- Cegah duplikasi cermin orang tua <-> anak
+    SELECT EXISTS (
+      SELECT 1
+      FROM public.family_relationships r
+      WHERE r.family_id = f1
+        AND r.id <> COALESCE(NEW.id, '00000000-0000-0000-0000-000000000000'::uuid)
+        AND (
+          (r.person_id = NEW.person_id AND r.related_person_id = NEW.related_person_id
+            AND r.relationship_type IN ('father', 'mother', 'parent', 'adoptive_parent', 'guardian'))
+          OR (r.person_id = NEW.related_person_id AND r.related_person_id = NEW.person_id
+            AND r.relationship_type IN ('child', 'adopted_child'))
+        )
+    ) INTO has_dup;
+
+    IF has_dup THEN
+      RAISE EXCEPTION 'Hubungan orang tua dan anak antara kedua anggota ini sudah tercatat.';
+    END IF;
+
     WITH RECURSIVE ancestors AS (
       SELECT person_id AS ancestor_id
       FROM public.family_relationships
       WHERE related_person_id = NEW.person_id
+        AND family_id = NEW.family_id
         AND relationship_type IN ('father', 'mother', 'parent', 'adoptive_parent', 'guardian')
       UNION
       SELECT r.person_id
       FROM public.family_relationships r
       INNER JOIN ancestors a ON r.related_person_id = a.ancestor_id
-      WHERE r.relationship_type IN ('father', 'mother', 'parent', 'adoptive_parent', 'guardian')
+      WHERE r.family_id = NEW.family_id
+        AND r.relationship_type IN ('father', 'mother', 'parent', 'adoptive_parent', 'guardian')
     )
     SELECT EXISTS (
       SELECT 1 FROM ancestors WHERE ancestor_id = NEW.related_person_id
@@ -144,7 +298,46 @@ BEGIN
     IF has_cycle THEN
       RAISE EXCEPTION 'Relasi tidak valid: hubungan ini membentuk siklus keturunan melingkar.';
     END IF;
+  ELSIF NEW.relationship_type IN ('child', 'adopted_child') THEN
+    SELECT EXISTS (
+      SELECT 1
+      FROM public.family_relationships r
+      WHERE r.family_id = f1
+        AND r.id <> COALESCE(NEW.id, '00000000-0000-0000-0000-000000000000'::uuid)
+        AND (
+          (r.person_id = NEW.person_id AND r.related_person_id = NEW.related_person_id
+            AND r.relationship_type IN ('child', 'adopted_child'))
+          OR (r.person_id = NEW.related_person_id AND r.related_person_id = NEW.person_id
+            AND r.relationship_type IN ('father', 'mother', 'parent', 'adoptive_parent', 'guardian'))
+        )
+    ) INTO has_dup;
+
+    IF has_dup THEN
+      RAISE EXCEPTION 'Hubungan orang tua dan anak antara kedua anggota ini sudah tercatat.';
+    END IF;
+
+    WITH RECURSIVE ancestors AS (
+      SELECT person_id AS ancestor_id
+      FROM public.family_relationships
+      WHERE related_person_id = NEW.related_person_id
+        AND family_id = NEW.family_id
+        AND relationship_type IN ('father', 'mother', 'parent', 'adoptive_parent', 'guardian')
+      UNION
+      SELECT r.person_id
+      FROM public.family_relationships r
+      INNER JOIN ancestors a ON r.related_person_id = a.ancestor_id
+      WHERE r.family_id = NEW.family_id
+        AND r.relationship_type IN ('father', 'mother', 'parent', 'adoptive_parent', 'guardian')
+    )
+    SELECT EXISTS (
+      SELECT 1 FROM ancestors WHERE ancestor_id = NEW.person_id
+    ) INTO has_cycle;
+
+    IF has_cycle THEN
+      RAISE EXCEPTION 'Relasi tidak valid: hubungan ini membentuk siklus keturunan melingkar.';
+    END IF;
   END IF;
+
   RETURN NEW;
 END;
 $$;
@@ -153,9 +346,10 @@ CREATE OR REPLACE TRIGGER trg_prevent_relationship_cycle
   BEFORE INSERT OR UPDATE ON public.family_relationships
   FOR EACH ROW EXECUTE FUNCTION public.prevent_relationship_cycle();
 
--- C. family_marriages
+-- D. family_marriages
 CREATE TABLE IF NOT EXISTS public.family_marriages (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  family_id UUID REFERENCES public.families(id) ON DELETE CASCADE,
   person_one_id UUID NOT NULL REFERENCES public.family_members(id) ON DELETE CASCADE,
   person_two_id UUID NOT NULL REFERENCES public.family_members(id) ON DELETE CASCADE,
   marriage_date DATE,
@@ -173,17 +367,110 @@ CREATE TABLE IF NOT EXISTS public.family_marriages (
 );
 
 ALTER TABLE public.family_marriages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.family_marriages ADD COLUMN IF NOT EXISTS family_id UUID REFERENCES public.families(id) ON DELETE CASCADE;
 
+UPDATE public.family_marriages mr
+SET family_id = COALESCE(
+  (SELECT m.family_id FROM public.family_members m WHERE m.id = mr.person_one_id),
+  (SELECT id FROM public.families ORDER BY is_default DESC, created_at ASC LIMIT 1)
+)
+WHERE mr.family_id IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_marriages_family_id ON public.family_marriages (family_id);
 CREATE INDEX IF NOT EXISTS idx_marriages_p1 ON public.family_marriages (person_one_id);
 CREATE INDEX IF NOT EXISTS idx_marriages_p2 ON public.family_marriages (person_two_id);
+CREATE INDEX IF NOT EXISTS idx_marriages_pair_lookup
+  ON public.family_marriages (family_id, LEAST(person_one_id, person_two_id), GREATEST(person_one_id, person_two_id));
+
+CREATE OR REPLACE FUNCTION public.validate_same_family_marriage()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  f1 UUID;
+  f2 UUID;
+  existing_id UUID;
+BEGIN
+  SELECT family_id INTO f1 FROM public.family_members WHERE id = NEW.person_one_id;
+  SELECT family_id INTO f2 FROM public.family_members WHERE id = NEW.person_two_id;
+  IF f1 IS NULL OR f2 IS NULL OR f1 <> f2 THEN
+    RAISE EXCEPTION 'Pernikahan ditolak: kedua anggota harus berada dalam keluarga yang sama.';
+  END IF;
+  NEW.family_id := f1;
+
+  -- Cegah duplikasi catatan pernikahan pasangan yang sama (termasuk arah terbalik) tanpa menyentuh data lama
+  SELECT mr.id INTO existing_id
+  FROM public.family_marriages mr
+  WHERE mr.family_id = f1
+    AND mr.id <> COALESCE(NEW.id, '00000000-0000-0000-0000-000000000000'::uuid)
+    AND LEAST(mr.person_one_id, mr.person_two_id) = LEAST(NEW.person_one_id, NEW.person_two_id)
+    AND GREATEST(mr.person_one_id, mr.person_two_id) = GREATEST(NEW.person_one_id, NEW.person_two_id)
+  LIMIT 1;
+
+  IF existing_id IS NOT NULL THEN
+    RAISE EXCEPTION 'Catatan pernikahan untuk pasangan ini sudah terdaftar. Perbarui status atau detail pada catatan yang sudah ada.';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE TRIGGER trg_validate_marriage_family
+  BEFORE INSERT OR UPDATE ON public.family_marriages
+  FOR EACH ROW EXECUTE FUNCTION public.validate_same_family_marriage();
 
 CREATE OR REPLACE TRIGGER trg_family_marriages_updated_at
   BEFORE UPDATE ON public.family_marriages
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
--- D. family_events
+-- Pastikan relasi kepala keluarga tetap konsisten dan sinkron ketika nama anggota diperbarui
+UPDATE public.families f
+SET head_member_id = NULL, head_name = NULL
+WHERE f.head_member_id IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM public.family_members m WHERE m.id = f.head_member_id AND m.family_id = f.id
+  );
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'fk_families_head_member'
+  ) THEN
+    ALTER TABLE public.families
+      ADD CONSTRAINT fk_families_head_member
+      FOREIGN KEY (head_member_id)
+      REFERENCES public.family_members(id)
+      ON DELETE SET NULL;
+  END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.sync_family_head_name()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF NEW.full_name IS DISTINCT FROM OLD.full_name THEN
+    UPDATE public.families
+    SET head_name = NEW.full_name
+    WHERE head_member_id = NEW.id;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE TRIGGER trg_sync_family_head_name
+  AFTER UPDATE OF full_name ON public.family_members
+  FOR EACH ROW EXECUTE FUNCTION public.sync_family_head_name();
+
+
+-- E. family_events & family_event_members
 CREATE TABLE IF NOT EXISTS public.family_events (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  family_id UUID REFERENCES public.families(id) ON DELETE CASCADE,
   title TEXT NOT NULL CHECK (char_length(trim(title)) BETWEEN 1 AND 250),
   description TEXT CHECK (description IS NULL OR char_length(description) <= 5000),
   event_date DATE NOT NULL,
@@ -196,7 +483,13 @@ CREATE TABLE IF NOT EXISTS public.family_events (
 );
 
 ALTER TABLE public.family_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.family_events ADD COLUMN IF NOT EXISTS family_id UUID REFERENCES public.families(id) ON DELETE CASCADE;
 
+UPDATE public.family_events
+SET family_id = (SELECT id FROM public.families ORDER BY is_default DESC, created_at ASC LIMIT 1)
+WHERE family_id IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_events_family_id ON public.family_events (family_id);
 CREATE INDEX IF NOT EXISTS idx_events_date ON public.family_events (event_date DESC);
 CREATE INDEX IF NOT EXISTS idx_events_type ON public.family_events (event_type);
 
@@ -204,9 +497,9 @@ CREATE OR REPLACE TRIGGER trg_family_events_updated_at
   BEFORE UPDATE ON public.family_events
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
--- E. family_event_members
 CREATE TABLE IF NOT EXISTS public.family_event_members (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  family_id UUID REFERENCES public.families(id) ON DELETE CASCADE,
   event_id UUID NOT NULL REFERENCES public.family_events(id) ON DELETE CASCADE,
   member_id UUID NOT NULL REFERENCES public.family_members(id) ON DELETE CASCADE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -214,13 +507,23 @@ CREATE TABLE IF NOT EXISTS public.family_event_members (
 );
 
 ALTER TABLE public.family_event_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.family_event_members ADD COLUMN IF NOT EXISTS family_id UUID REFERENCES public.families(id) ON DELETE CASCADE;
 
+UPDATE public.family_event_members fem
+SET family_id = COALESCE(
+  (SELECT e.family_id FROM public.family_events e WHERE e.id = fem.event_id),
+  (SELECT id FROM public.families ORDER BY is_default DESC, created_at ASC LIMIT 1)
+)
+WHERE fem.family_id IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_event_members_family_id ON public.family_event_members (family_id);
 CREATE INDEX IF NOT EXISTS idx_event_members_event ON public.family_event_members (event_id);
 CREATE INDEX IF NOT EXISTS idx_event_members_member ON public.family_event_members (member_id);
 
 -- F. family_gallery & family_gallery_members
 CREATE TABLE IF NOT EXISTS public.family_gallery (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  family_id UUID REFERENCES public.families(id) ON DELETE CASCADE,
   title TEXT NOT NULL CHECK (char_length(trim(title)) BETWEEN 1 AND 250),
   description TEXT CHECK (description IS NULL OR char_length(description) <= 3000),
   image_url TEXT NOT NULL CHECK (char_length(trim(image_url)) > 0 AND char_length(image_url) <= 2000),
@@ -232,25 +535,42 @@ CREATE TABLE IF NOT EXISTS public.family_gallery (
 );
 
 ALTER TABLE public.family_gallery ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.family_gallery ADD COLUMN IF NOT EXISTS family_id UUID REFERENCES public.families(id) ON DELETE CASCADE;
 
+UPDATE public.family_gallery
+SET family_id = (SELECT id FROM public.families ORDER BY is_default DESC, created_at ASC LIMIT 1)
+WHERE family_id IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_gallery_family_id ON public.family_gallery (family_id);
 CREATE INDEX IF NOT EXISTS idx_gallery_category ON public.family_gallery (category);
 CREATE INDEX IF NOT EXISTS idx_gallery_event_date ON public.family_gallery (event_date DESC);
 
 CREATE TABLE IF NOT EXISTS public.family_gallery_members (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  family_id UUID REFERENCES public.families(id) ON DELETE CASCADE,
   gallery_id UUID NOT NULL REFERENCES public.family_gallery(id) ON DELETE CASCADE,
   member_id UUID NOT NULL REFERENCES public.family_members(id) ON DELETE CASCADE,
   CONSTRAINT uq_gallery_member UNIQUE (gallery_id, member_id)
 );
 
 ALTER TABLE public.family_gallery_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.family_gallery_members ADD COLUMN IF NOT EXISTS family_id UUID REFERENCES public.families(id) ON DELETE CASCADE;
 
+UPDATE public.family_gallery_members fgm
+SET family_id = COALESCE(
+  (SELECT g.family_id FROM public.family_gallery g WHERE g.id = fgm.gallery_id),
+  (SELECT id FROM public.families ORDER BY is_default DESC, created_at ASC LIMIT 1)
+)
+WHERE fgm.family_id IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_gallery_members_family_id ON public.family_gallery_members (family_id);
 CREATE INDEX IF NOT EXISTS idx_gallery_members_gallery ON public.family_gallery_members (gallery_id);
 CREATE INDEX IF NOT EXISTS idx_gallery_members_member ON public.family_gallery_members (member_id);
 
 -- G. family_documents
 CREATE TABLE IF NOT EXISTS public.family_documents (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  family_id UUID REFERENCES public.families(id) ON DELETE CASCADE,
   member_id UUID REFERENCES public.family_members(id) ON DELETE SET NULL,
   document_name TEXT NOT NULL CHECK (char_length(trim(document_name)) BETWEEN 1 AND 250),
   document_type TEXT NOT NULL DEFAULT 'archive' CHECK (
@@ -263,321 +583,1420 @@ CREATE TABLE IF NOT EXISTS public.family_documents (
 );
 
 ALTER TABLE public.family_documents ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.family_documents ADD COLUMN IF NOT EXISTS family_id UUID REFERENCES public.families(id) ON DELETE CASCADE;
 
+UPDATE public.family_documents fd
+SET family_id = COALESCE(
+  (SELECT m.family_id FROM public.family_members m WHERE m.id = fd.member_id),
+  (SELECT id FROM public.families ORDER BY is_default DESC, created_at ASC LIMIT 1)
+)
+WHERE fd.family_id IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_documents_family_id ON public.family_documents (family_id);
 CREATE INDEX IF NOT EXISTS idx_documents_member ON public.family_documents (member_id);
 
--- H. family_settings (Pengaturan Keluarga, Logo & Label Generasi)
+-- H. family_settings (Per family_id)
 CREATE TABLE IF NOT EXISTS public.family_settings (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  family_id UUID REFERENCES public.families(id) ON DELETE CASCADE,
   family_name TEXT NOT NULL DEFAULT 'Silsilah Keluarga Besar' CHECK (char_length(trim(family_name)) BETWEEN 1 AND 200),
   description TEXT CHECK (description IS NULL OR char_length(description) <= 3000),
   logo_url TEXT CHECK (logo_url IS NULL OR char_length(logo_url) <= 2000),
   generation_labels JSONB NOT NULL DEFAULT '{"1":"Buyut / Leluhur","2":"Kakek & Nenek","3":"Ayah & Ibu","4":"Anak","5":"Cucu","6":"Cicit"}'::jsonb,
-  access_mode TEXT NOT NULL DEFAULT 'public' CHECK (access_mode IN ('public', 'private')),
+  access_mode TEXT NOT NULL DEFAULT 'private' CHECK (access_mode IN ('public', 'private')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 ALTER TABLE public.family_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.family_settings ADD COLUMN IF NOT EXISTS family_id UUID REFERENCES public.families(id) ON DELETE CASCADE;
 ALTER TABLE public.family_settings ADD COLUMN IF NOT EXISTS family_name TEXT NOT NULL DEFAULT 'Silsilah Keluarga Besar';
 ALTER TABLE public.family_settings ADD COLUMN IF NOT EXISTS description TEXT;
 ALTER TABLE public.family_settings ADD COLUMN IF NOT EXISTS logo_url TEXT;
 ALTER TABLE public.family_settings ADD COLUMN IF NOT EXISTS generation_labels JSONB NOT NULL DEFAULT '{"1":"Buyut / Leluhur","2":"Kakek & Nenek","3":"Ayah & Ibu","4":"Anak","5":"Cucu","6":"Cicit"}'::jsonb;
-ALTER TABLE public.family_settings ADD COLUMN IF NOT EXISTS access_mode TEXT NOT NULL DEFAULT 'public';
+ALTER TABLE public.family_settings ADD COLUMN IF NOT EXISTS access_mode TEXT NOT NULL DEFAULT 'private';
 ALTER TABLE public.family_settings ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 ALTER TABLE public.family_settings ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+UPDATE public.family_settings
+SET family_id = (SELECT id FROM public.families ORDER BY is_default DESC, created_at ASC LIMIT 1)
+WHERE family_id IS NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_family_settings_family_id
+  ON public.family_settings (family_id)
+  WHERE family_id IS NOT NULL;
 
 CREATE OR REPLACE TRIGGER trg_family_settings_updated_at
   BEFORE UPDATE ON public.family_settings
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
--- Seed 1 baris pengaturan awal jika tabel masih kosong
-INSERT INTO public.family_settings (family_name, description)
-SELECT 'Silsilah Keluarga Besar', 'Pustaka dokumentasi nasab, sejarah, dan memori lintas generasi.'
-WHERE NOT EXISTS (SELECT 1 FROM public.family_settings);
+-- Pastikan setiap keluarga memiliki baris pengaturan & generasi awal
+INSERT INTO public.family_settings (family_id, family_name, description, logo_url, access_mode)
+SELECT f.id, f.name, f.description, f.logo_url, CASE WHEN f.allow_public_read THEN 'public' ELSE 'private' END
+FROM public.families f
+WHERE NOT EXISTS (
+  SELECT 1 FROM public.family_settings fs WHERE fs.family_id = f.id
+);
+
+INSERT INTO public.family_generations (family_id, generation_number, label, description)
+SELECT
+  f.id,
+  g.num,
+  g.lbl,
+  g.dsc
+FROM public.families f
+CROSS JOIN (
+  VALUES
+    (1, 'Buyut / Leluhur', 'Generasi perintis atau leluhur keluarga'),
+    (2, 'Kakek & Nenek', 'Generasi kedua dalam garis keturunan'),
+    (3, 'Ayah & Ibu', 'Generasi orang tua'),
+    (4, 'Anak', 'Generasi penerus utama'),
+    (5, 'Cucu', 'Generasi cucu keluarga'),
+    (6, 'Cicit', 'Generasi cicit keluarga')
+) AS g(num, lbl, dsc)
+ON CONFLICT (family_id, generation_number) DO NOTHING;
 
 -- I. family_activity_logs
 CREATE TABLE IF NOT EXISTS public.family_activity_logs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  family_id UUID REFERENCES public.families(id) ON DELETE CASCADE,
+  actor_name TEXT,
   action_type TEXT NOT NULL CHECK (action_type IN ('create', 'update', 'delete')),
-  entity_type TEXT NOT NULL CHECK (entity_type IN ('member', 'relationship', 'marriage', 'event', 'gallery', 'document', 'settings')),
+  entity_type TEXT NOT NULL CHECK (entity_type IN ('member', 'relationship', 'marriage', 'event', 'gallery', 'document', 'settings', 'generation', 'family', 'user')),
   entity_id UUID,
   description TEXT NOT NULL CHECK (char_length(trim(description)) BETWEEN 1 AND 500),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 ALTER TABLE public.family_activity_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.family_activity_logs ADD COLUMN IF NOT EXISTS family_id UUID REFERENCES public.families(id) ON DELETE CASCADE;
+ALTER TABLE public.family_activity_logs ADD COLUMN IF NOT EXISTS actor_name TEXT;
 
-CREATE INDEX IF NOT EXISTS idx_activity_created_at ON public.family_activity_logs (created_at DESC);
+UPDATE public.family_activity_logs
+SET family_id = (SELECT id FROM public.families ORDER BY is_default DESC, created_at ASC LIMIT 1)
+WHERE family_id IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_activity_family_id ON public.family_activity_logs (family_id, created_at DESC);
 
 -- ============================================================================
--- 3. HAK AKSES SCHEMA & TABEL (ROLE ANON & AUTHENTICATED)
+-- 4. TABEL PENGGUNA & SESI TERPROTEKSI (TIDAK PERNAH BISA DIBACA LANGSUNG ANON)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.app_users (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  family_id UUID REFERENCES public.families(id) ON DELETE CASCADE,
+  member_id UUID REFERENCES public.family_members(id) ON DELETE SET NULL,
+  role TEXT NOT NULL CHECK (role IN ('admin', 'kepala_keluarga', 'anggota')),
+  full_name TEXT NOT NULL CHECK (char_length(trim(full_name)) BETWEEN 1 AND 200),
+  username TEXT,
+  email TEXT,
+  password_hash TEXT NOT NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT chk_non_admin_requires_family CHECK (
+    role = 'admin' OR family_id IS NOT NULL
+  )
+);
+
+ALTER TABLE public.app_users ENABLE ROW LEVEL SECURITY;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_app_users_email_lower
+  ON public.app_users (lower(email))
+  WHERE email IS NOT NULL AND char_length(trim(email)) > 0;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_app_users_username_lower
+  ON public.app_users (lower(username))
+  WHERE username IS NOT NULL AND char_length(trim(username)) > 0;
+
+CREATE OR REPLACE TRIGGER trg_app_users_updated_at
+  BEFORE UPDATE ON public.app_users
+  FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+CREATE TABLE IF NOT EXISTS public.app_sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id UUID REFERENCES public.app_users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('admin', 'kepala_keluarga', 'anggota', 'guest_viewer')),
+  family_id UUID REFERENCES public.families(id) ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '7 days'),
+  revoked_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE public.app_sessions ENABLE ROW LEVEL SECURITY;
+CREATE INDEX IF NOT EXISTS idx_app_sessions_expires ON public.app_sessions (expires_at);
+
+-- ============================================================================
+-- 5. FUNGSI PEMERIKSAAN HAK AKSES SESI & RLS (SECURITY DEFINER)
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.current_session_token()
+RETURNS TEXT
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  hdr JSONB;
+  raw_token TEXT;
+BEGIN
+  BEGIN
+    hdr := current_setting('request.headers', true)::jsonb;
+  EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+  END;
+
+  raw_token := NULLIF(trim(COALESCE(hdr ->> 'x-silsilah-token', '')), '');
+  RETURN raw_token;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.current_session_info()
+RETURNS TABLE (
+  user_id UUID,
+  role TEXT,
+  family_id UUID,
+  full_name TEXT,
+  email TEXT,
+  username TEXT,
+  member_id UUID
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  raw_tok TEXT;
+  tok_hash TEXT;
+BEGIN
+  raw_tok := public.current_session_token();
+  IF raw_tok IS NULL THEN
+    RETURN;
+  END IF;
+
+  tok_hash := encode(extensions.digest(raw_tok, 'sha256'), 'hex');
+
+  RETURN QUERY
+  SELECT
+    s.user_id,
+    CASE WHEN s.user_id IS NOT NULL THEN u.role ELSE s.role END AS role,
+    CASE
+      WHEN s.role = 'admin' THEN s.family_id
+      WHEN s.user_id IS NOT NULL THEN u.family_id
+      ELSE s.family_id
+    END AS family_id,
+    COALESCE(u.full_name, 'Pengunjung') AS full_name,
+    u.email,
+    u.username,
+    u.member_id
+  FROM public.app_sessions s
+  LEFT JOIN public.app_users u ON u.id = s.user_id
+  WHERE s.token_hash = tok_hash
+    AND s.revoked_at IS NULL
+    AND s.expires_at > NOW()
+    AND (s.user_id IS NULL OR u.is_active = TRUE)
+  LIMIT 1;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.current_user_role()
+RETURNS TEXT
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+  SELECT role FROM public.current_session_info() LIMIT 1;
+$$;
+
+CREATE OR REPLACE FUNCTION public.current_user_family_id()
+RETURNS UUID
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+  SELECT family_id FROM public.current_session_info() LIMIT 1;
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_app_admin()
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+  SELECT COALESCE(public.current_user_role() = 'admin', FALSE);
+$$;
+
+CREATE OR REPLACE FUNCTION public.can_read_family(target_family_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+  SELECT
+    target_family_id IS NOT NULL
+    AND (
+      public.is_app_admin()
+      OR public.current_user_family_id() = target_family_id
+    );
+$$;
+
+CREATE OR REPLACE FUNCTION public.can_write_family(target_family_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+  SELECT
+    target_family_id IS NOT NULL
+    AND (
+      public.is_app_admin()
+      OR (
+        public.current_user_role() = 'kepala_keluarga'
+        AND public.current_user_family_id() = target_family_id
+      )
+    );
+$$;
+
+CREATE OR REPLACE FUNCTION public.can_read_storage_object(bucket TEXT, obj_name TEXT)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  prefix TEXT;
+  fid UUID;
+BEGIN
+  IF bucket IN ('family-photos', 'family-gallery') THEN
+    RETURN TRUE;
+  END IF;
+
+  IF public.is_app_admin() THEN
+    RETURN TRUE;
+  END IF;
+
+  prefix := split_part(COALESCE(obj_name, ''), '/', 1);
+  BEGIN
+    fid := prefix::uuid;
+    RETURN public.can_read_family(fid);
+  EXCEPTION WHEN OTHERS THEN
+    -- Berkas warisan lama sebelum multi-keluarga tetap terbaca oleh sesi aktif keluarga bawaan
+    RETURN public.current_user_family_id() IS NOT NULL;
+  END;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.can_write_storage_object(obj_name TEXT)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  prefix TEXT;
+  fid UUID;
+BEGIN
+  IF public.is_app_admin() THEN
+    RETURN TRUE;
+  END IF;
+
+  IF public.current_user_role() <> 'kepala_keluarga' THEN
+    RETURN FALSE;
+  END IF;
+
+  prefix := split_part(COALESCE(obj_name, ''), '/', 1);
+  BEGIN
+    fid := prefix::uuid;
+    RETURN fid = public.current_user_family_id();
+  EXCEPTION WHEN OTHERS THEN
+    RETURN FALSE;
+  END;
+END;
+$$;
+
+-- ============================================================================
+-- 6. RPC AUTENTIKASI & MANAJEMEN ADMIN (HASHING BCRYPT DI SERVER DATABASE)
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.get_auth_bootstrap_status()
+RETURNS JSONB
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  has_adm BOOLEAN;
+  adm_flag BOOLEAN;
+  fams JSONB;
+BEGIN
+  SELECT EXISTS (
+    SELECT 1 FROM public.app_users WHERE role = 'admin' AND is_active = TRUE
+  ) INTO has_adm;
+
+  adm_flag := public.is_app_admin();
+
+  SELECT COALESCE(
+    jsonb_agg(
+      jsonb_build_object(
+        'id', f.id,
+        'name', f.name,
+        'slug', f.slug,
+        'description', CASE WHEN adm_flag OR f.allow_public_read THEN f.description ELSE NULL END,
+        'logo_url', CASE WHEN adm_flag OR f.allow_public_read THEN f.logo_url ELSE NULL END,
+        'head_member_id', f.head_member_id,
+        'head_name', f.head_name,
+        'allow_public_read', f.allow_public_read,
+        'is_default', f.is_default,
+        'created_at', f.created_at,
+        'updated_at', f.updated_at
+      )
+      ORDER BY f.is_default DESC, f.created_at ASC
+    ),
+    '[]'::jsonb
+  )
+  INTO fams
+  FROM public.families f;
+
+  RETURN jsonb_build_object(
+    'has_admin', has_adm,
+    'families', fams
+  );
+END;
+$$;
+
+-- Klaim Admin Pertama Kali (Tanpa Kata Sandi Bawaan di Kode/SQL)
+CREATE OR REPLACE FUNCTION public.claim_initial_admin(
+  p_password TEXT,
+  p_email TEXT DEFAULT NULL,
+  p_full_name TEXT DEFAULT 'Administrator Utama'
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  new_uid UUID;
+  def_fid UUID;
+  raw_token TEXT;
+  tok_hash TEXT;
+  clean_email TEXT;
+  clean_name TEXT;
+BEGIN
+  IF char_length(COALESCE(trim(p_password), '')) < 6 THEN
+    RAISE EXCEPTION 'Kata sandi Admin minimal 6 karakter.';
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(94827103);
+
+  IF EXISTS (SELECT 1 FROM public.app_users WHERE role = 'admin' AND is_active = TRUE) THEN
+    RAISE EXCEPTION 'Akun Admin sudah terdaftar. Gunakan form Login Admin.';
+  END IF;
+
+  clean_email := NULLIF(lower(trim(COALESCE(p_email, ''))), '');
+  clean_name := COALESCE(NULLIF(trim(COALESCE(p_full_name, '')), ''), 'Administrator Utama');
+
+  SELECT id INTO def_fid
+  FROM public.families
+  ORDER BY is_default DESC, created_at ASC
+  LIMIT 1;
+
+  INSERT INTO public.app_users (
+    family_id,
+    role,
+    full_name,
+    username,
+    email,
+    password_hash,
+    is_active
+  ) VALUES (
+    NULL,
+    'admin',
+    clean_name,
+    'admin',
+    clean_email,
+    extensions.crypt(p_password, extensions.gen_salt('bf', 10)),
+    TRUE
+  )
+  RETURNING id INTO new_uid;
+
+  raw_token := encode(extensions.gen_random_bytes(32), 'hex');
+  tok_hash := encode(extensions.digest(raw_token, 'sha256'), 'hex');
+
+  INSERT INTO public.app_sessions (token_hash, user_id, role, family_id, expires_at)
+  VALUES (tok_hash, new_uid, 'admin', def_fid, NOW() + INTERVAL '7 days');
+
+  RETURN jsonb_build_object(
+    'token', raw_token,
+    'user', jsonb_build_object(
+      'id', new_uid,
+      'role', 'admin',
+      'full_name', clean_name,
+      'email', clean_email,
+      'username', 'admin',
+      'family_id', def_fid,
+      'member_id', NULL
+    )
+  );
+END;
+$$;
+
+-- Login Pengguna (Admin: email opsional; Kepala Keluarga & Anggota: pilih keluarga + email/username opsional + kata sandi)
+CREATE OR REPLACE FUNCTION public.login_app_user(
+  p_login_mode TEXT,
+  p_password TEXT,
+  p_identifier TEXT DEFAULT NULL,
+  p_family_id UUID DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  matched_user public.app_users%ROWTYPE;
+  clean_ident TEXT;
+  active_fid UUID;
+  raw_token TEXT;
+  tok_hash TEXT;
+BEGIN
+  IF char_length(COALESCE(p_password, '')) = 0 THEN
+    RAISE EXCEPTION 'Kata sandi wajib diisi.';
+  END IF;
+
+  clean_ident := NULLIF(lower(trim(COALESCE(p_identifier, ''))), '');
+
+  IF p_login_mode = 'admin' THEN
+    SELECT u.* INTO matched_user
+    FROM public.app_users u
+    WHERE u.role = 'admin'
+      AND u.is_active = TRUE
+      AND (
+        clean_ident IS NULL
+        OR lower(COALESCE(u.email, '')) = clean_ident
+        OR lower(COALESCE(u.username, '')) = clean_ident
+      )
+      AND extensions.crypt(p_password, u.password_hash) = u.password_hash
+    ORDER BY u.created_at ASC
+    LIMIT 1;
+
+    IF matched_user.id IS NULL THEN
+      RAISE EXCEPTION 'Email atau kata sandi Admin tidak sesuai.';
+    END IF;
+
+    IF p_family_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.families WHERE id = p_family_id) THEN
+      active_fid := p_family_id;
+    ELSE
+      SELECT id INTO active_fid FROM public.families ORDER BY is_default DESC, created_at ASC LIMIT 1;
+    END IF;
+  ELSE
+    SELECT u.* INTO matched_user
+    FROM public.app_users u
+    WHERE u.role IN ('kepala_keluarga', 'anggota')
+      AND u.is_active = TRUE
+      AND (p_family_id IS NULL OR u.family_id = p_family_id)
+      AND (
+        clean_ident IS NULL
+        OR lower(COALESCE(u.email, '')) = clean_ident
+        OR lower(COALESCE(u.username, '')) = clean_ident
+      )
+      AND extensions.crypt(p_password, u.password_hash) = u.password_hash
+    ORDER BY
+      CASE WHEN u.role = 'kepala_keluarga' THEN 0 ELSE 1 END,
+      u.created_at ASC
+    LIMIT 1;
+
+    IF matched_user.id IS NULL THEN
+      RAISE EXCEPTION 'Kredensial akun keluarga tidak sesuai atau keluarga belum dipilih dengan benar.';
+    END IF;
+
+    active_fid := matched_user.family_id;
+  END IF;
+
+  raw_token := encode(extensions.gen_random_bytes(32), 'hex');
+  tok_hash := encode(extensions.digest(raw_token, 'sha256'), 'hex');
+
+  INSERT INTO public.app_sessions (token_hash, user_id, role, family_id, expires_at)
+  VALUES (tok_hash, matched_user.id, matched_user.role, active_fid, NOW() + INTERVAL '7 days');
+
+  RETURN jsonb_build_object(
+    'token', raw_token,
+    'user', jsonb_build_object(
+      'id', matched_user.id,
+      'role', matched_user.role,
+      'full_name', matched_user.full_name,
+      'email', matched_user.email,
+      'username', matched_user.username,
+      'family_id', active_fid,
+      'member_id', matched_user.member_id
+    )
+  );
+END;
+$$;
+
+-- Sesi Baca Publik Terisolasi per Keluarga (Hanya jika keluarga mengizinkan allow_public_read = TRUE)
+CREATE OR REPLACE FUNCTION public.open_public_family_session(p_family_id UUID)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  fam public.families%ROWTYPE;
+  raw_token TEXT;
+  tok_hash TEXT;
+BEGIN
+  SELECT * INTO fam FROM public.families WHERE id = p_family_id;
+  IF fam.id IS NULL THEN
+    RAISE EXCEPTION 'Keluarga tidak ditemukan.';
+  END IF;
+  IF fam.allow_public_read IS NOT TRUE THEN
+    RAISE EXCEPTION 'Keluarga ini bersifat privat. Silakan masuk sebagai Anggota, Kepala Keluarga, atau Admin.';
+  END IF;
+
+  raw_token := encode(extensions.gen_random_bytes(32), 'hex');
+  tok_hash := encode(extensions.digest(raw_token, 'sha256'), 'hex');
+
+  INSERT INTO public.app_sessions (token_hash, user_id, role, family_id, expires_at)
+  VALUES (tok_hash, NULL, 'guest_viewer', fam.id, NOW() + INTERVAL '24 hours');
+
+  RETURN jsonb_build_object(
+    'token', raw_token,
+    'user', jsonb_build_object(
+      'id', NULL,
+      'role', 'guest_viewer',
+      'full_name', 'Pengunjung (Mode Baca)',
+      'email', NULL,
+      'username', NULL,
+      'family_id', fam.id,
+      'member_id', NULL
+    )
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.get_current_session()
+RETURNS JSONB
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  info RECORD;
+BEGIN
+  SELECT * INTO info FROM public.current_session_info() LIMIT 1;
+  IF info IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'user_id', info.user_id,
+    'role', info.role,
+    'family_id', info.family_id,
+    'full_name', info.full_name,
+    'email', info.email,
+    'username', info.username,
+    'member_id', info.member_id
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.switch_admin_family(p_family_id UUID)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  raw_tok TEXT;
+  tok_hash TEXT;
+BEGIN
+  IF NOT public.is_app_admin() THEN
+    RAISE EXCEPTION 'Hanya Admin yang dapat berpindah antar pohon keluarga.';
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM public.families WHERE id = p_family_id) THEN
+    RAISE EXCEPTION 'Keluarga tujuan tidak ditemukan.';
+  END IF;
+
+  raw_tok := public.current_session_token();
+  tok_hash := encode(extensions.digest(raw_tok, 'sha256'), 'hex');
+
+  UPDATE public.app_sessions
+  SET family_id = p_family_id
+  WHERE token_hash = tok_hash
+    AND revoked_at IS NULL;
+
+  RETURN public.get_current_session();
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.logout_app_session()
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  raw_tok TEXT;
+  tok_hash TEXT;
+BEGIN
+  raw_tok := public.current_session_token();
+  IF raw_tok IS NULL THEN
+    RETURN TRUE;
+  END IF;
+  tok_hash := encode(extensions.digest(raw_tok, 'sha256'), 'hex');
+  UPDATE public.app_sessions SET revoked_at = NOW() WHERE token_hash = tok_hash;
+  RETURN TRUE;
+END;
+$$;
+
+-- ============================================================================
+-- 7. RPC KHUSUS ADMIN (MANAJEMEN USER, KEPALA KELUARGA & KELUARGA)
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.admin_list_users()
+RETURNS JSONB
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+BEGIN
+  IF NOT public.is_app_admin() THEN
+    RAISE EXCEPTION 'Akses ditolak: hanya Admin yang dapat melihat daftar pengguna.';
+  END IF;
+
+  RETURN COALESCE(
+    (
+      SELECT jsonb_agg(
+        jsonb_build_object(
+          'id', u.id,
+          'family_id', u.family_id,
+          'member_id', u.member_id,
+          'role', u.role,
+          'full_name', u.full_name,
+          'username', u.username,
+          'email', u.email,
+          'is_active', u.is_active,
+          'created_at', u.created_at,
+          'updated_at', u.updated_at
+        )
+        ORDER BY
+          CASE u.role WHEN 'admin' THEN 0 WHEN 'kepala_keluarga' THEN 1 ELSE 2 END,
+          u.created_at DESC
+      )
+      FROM public.app_users u
+    ),
+    '[]'::jsonb
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_upsert_user(
+  p_id UUID DEFAULT NULL,
+  p_role TEXT DEFAULT 'anggota',
+  p_family_id UUID DEFAULT NULL,
+  p_member_id UUID DEFAULT NULL,
+  p_full_name TEXT DEFAULT '',
+  p_username TEXT DEFAULT NULL,
+  p_email TEXT DEFAULT NULL,
+  p_password TEXT DEFAULT NULL,
+  p_is_active BOOLEAN DEFAULT TRUE
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  clean_name TEXT;
+  clean_email TEXT;
+  clean_username TEXT;
+  saved public.app_users%ROWTYPE;
+BEGIN
+  IF NOT public.is_app_admin() THEN
+    RAISE EXCEPTION 'Akses ditolak: hanya Admin yang dapat mengelola akun pengguna.';
+  END IF;
+
+  IF p_role NOT IN ('admin', 'kepala_keluarga', 'anggota') THEN
+    RAISE EXCEPTION 'Peran pengguna tidak valid.';
+  END IF;
+
+  clean_name := trim(COALESCE(p_full_name, ''));
+  IF char_length(clean_name) = 0 THEN
+    RAISE EXCEPTION 'Nama lengkap pengguna wajib diisi.';
+  END IF;
+
+  clean_email := NULLIF(lower(trim(COALESCE(p_email, ''))), '');
+  clean_username := NULLIF(lower(trim(COALESCE(p_username, ''))), '');
+
+  IF p_role <> 'admin' AND p_family_id IS NULL THEN
+    RAISE EXCEPTION 'Kepala Keluarga dan Anggota harus terhubung dengan salah satu keluarga.';
+  END IF;
+
+  IF p_id IS NULL THEN
+    IF char_length(COALESCE(trim(p_password), '')) < 6 THEN
+      RAISE EXCEPTION 'Kata sandi akun baru minimal 6 karakter.';
+    END IF;
+
+    INSERT INTO public.app_users (
+      family_id, member_id, role, full_name, username, email, password_hash, is_active
+    ) VALUES (
+      CASE WHEN p_role = 'admin' THEN NULL ELSE p_family_id END,
+      p_member_id,
+      p_role,
+      clean_name,
+      clean_username,
+      clean_email,
+      extensions.crypt(p_password, extensions.gen_salt('bf', 10)),
+      COALESCE(p_is_active, TRUE)
+    )
+    RETURNING * INTO saved;
+  ELSE
+    IF p_password IS NOT NULL AND char_length(trim(p_password)) > 0 AND char_length(trim(p_password)) < 6 THEN
+      RAISE EXCEPTION 'Kata sandi baru minimal 6 karakter.';
+    END IF;
+
+    UPDATE public.app_users
+    SET
+      family_id = CASE WHEN p_role = 'admin' THEN NULL ELSE p_family_id END,
+      member_id = p_member_id,
+      role = p_role,
+      full_name = clean_name,
+      username = clean_username,
+      email = clean_email,
+      is_active = COALESCE(p_is_active, TRUE),
+      password_hash = CASE
+        WHEN p_password IS NOT NULL AND char_length(trim(p_password)) >= 6
+          THEN extensions.crypt(p_password, extensions.gen_salt('bf', 10))
+        ELSE password_hash
+      END
+    WHERE id = p_id
+    RETURNING * INTO saved;
+
+    IF saved.id IS NULL THEN
+      RAISE EXCEPTION 'Akun pengguna tidak ditemukan.';
+    END IF;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'id', saved.id,
+    'family_id', saved.family_id,
+    'member_id', saved.member_id,
+    'role', saved.role,
+    'full_name', saved.full_name,
+    'username', saved.username,
+    'email', saved.email,
+    'is_active', saved.is_active,
+    'created_at', saved.created_at,
+    'updated_at', saved.updated_at
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_delete_user(p_user_id UUID)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  cur_uid UUID;
+BEGIN
+  IF NOT public.is_app_admin() THEN
+    RAISE EXCEPTION 'Akses ditolak: hanya Admin yang dapat menghapus akun pengguna.';
+  END IF;
+
+  SELECT user_id INTO cur_uid FROM public.current_session_info() LIMIT 1;
+  IF cur_uid = p_user_id THEN
+    RAISE EXCEPTION 'Tidak dapat menghapus akun Admin yang sedang aktif digunakan.';
+  END IF;
+
+  DELETE FROM public.app_users WHERE id = p_user_id;
+  RETURN TRUE;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_create_family(
+  p_name TEXT,
+  p_description TEXT DEFAULT NULL,
+  p_allow_public_read BOOLEAN DEFAULT TRUE
+)
+RETURNS public.families
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  clean_name TEXT;
+  slug_val TEXT;
+  new_fam public.families%ROWTYPE;
+BEGIN
+  IF NOT public.is_app_admin() THEN
+    RAISE EXCEPTION 'Akses ditolak: hanya Admin yang dapat membuat keluarga baru.';
+  END IF;
+
+  clean_name := trim(COALESCE(p_name, ''));
+  IF char_length(clean_name) = 0 THEN
+    RAISE EXCEPTION 'Nama keluarga wajib diisi.';
+  END IF;
+
+  slug_val := regexp_replace(lower(clean_name), '[^a-z0-9]+', '-', 'g') || '-' || substr(gen_random_uuid()::text, 1, 6);
+
+  INSERT INTO public.families (name, slug, description, allow_public_read, is_default)
+  VALUES (clean_name, slug_val, NULLIF(trim(COALESCE(p_description, '')), ''), COALESCE(p_allow_public_read, TRUE), FALSE)
+  RETURNING * INTO new_fam;
+
+  INSERT INTO public.family_settings (family_id, family_name, description, access_mode)
+  VALUES (
+    new_fam.id,
+    new_fam.name,
+    new_fam.description,
+    CASE WHEN new_fam.allow_public_read THEN 'public' ELSE 'private' END
+  );
+
+  INSERT INTO public.family_generations (family_id, generation_number, label, description)
+  VALUES
+    (new_fam.id, 1, 'Buyut / Leluhur', 'Generasi perintis atau leluhur keluarga'),
+    (new_fam.id, 2, 'Kakek & Nenek', 'Generasi kedua dalam garis keturunan'),
+    (new_fam.id, 3, 'Ayah & Ibu', 'Generasi orang tua'),
+    (new_fam.id, 4, 'Anak', 'Generasi penerus utama'),
+    (new_fam.id, 5, 'Cucu', 'Generasi cucu keluarga'),
+    (new_fam.id, 6, 'Cicit', 'Generasi cicit keluarga');
+
+  RETURN new_fam;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_update_family(
+  p_family_id UUID,
+  p_name TEXT,
+  p_description TEXT DEFAULT NULL,
+  p_allow_public_read BOOLEAN DEFAULT TRUE
+)
+RETURNS public.families
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  clean_name TEXT;
+  updated_fam public.families%ROWTYPE;
+BEGIN
+  IF NOT public.is_app_admin() THEN
+    RAISE EXCEPTION 'Akses ditolak: hanya Admin yang dapat memperbarui data keluarga.';
+  END IF;
+
+  clean_name := trim(COALESCE(p_name, ''));
+  IF char_length(clean_name) = 0 THEN
+    RAISE EXCEPTION 'Nama keluarga wajib diisi.';
+  END IF;
+
+  UPDATE public.families
+  SET
+    name = clean_name,
+    description = NULLIF(trim(COALESCE(p_description, '')), ''),
+    allow_public_read = COALESCE(p_allow_public_read, allow_public_read)
+  WHERE id = p_family_id
+  RETURNING * INTO updated_fam;
+
+  IF updated_fam.id IS NULL THEN
+    RAISE EXCEPTION 'Keluarga tidak ditemukan.';
+  END IF;
+
+  UPDATE public.family_settings
+  SET
+    family_name = updated_fam.name,
+    description = updated_fam.description,
+    access_mode = CASE WHEN updated_fam.allow_public_read THEN 'public' ELSE 'private' END
+  WHERE family_id = updated_fam.id;
+
+  RETURN updated_fam;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_delete_family(p_family_id UUID)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  is_def BOOLEAN;
+BEGIN
+  IF NOT public.is_app_admin() THEN
+    RAISE EXCEPTION 'Akses ditolak: hanya Admin yang dapat menghapus keluarga.';
+  END IF;
+
+  SELECT is_default INTO is_def FROM public.families WHERE id = p_family_id;
+  IF is_def IS NULL THEN
+    RAISE EXCEPTION 'Keluarga tidak ditemukan.';
+  END IF;
+  IF is_def = TRUE THEN
+    RAISE EXCEPTION 'Keluarga utama bawaan tidak dapat dihapus.';
+  END IF;
+
+  DELETE FROM public.families WHERE id = p_family_id;
+  RETURN TRUE;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_assign_family_head(
+  p_family_id UUID,
+  p_member_id UUID DEFAULT NULL,
+  p_user_id UUID DEFAULT NULL
+)
+RETURNS public.families
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  resolved_name TEXT;
+  updated_fam public.families%ROWTYPE;
+BEGIN
+  IF NOT public.is_app_admin() THEN
+    RAISE EXCEPTION 'Akses ditolak: hanya Admin yang dapat menentukan Kepala Keluarga.';
+  END IF;
+
+  IF p_member_id IS NOT NULL THEN
+    SELECT full_name INTO resolved_name
+    FROM public.family_members
+    WHERE id = p_member_id AND family_id = p_family_id;
+
+    IF resolved_name IS NULL THEN
+      RAISE EXCEPTION 'Anggota yang dipilih tidak berasal dari keluarga ini.';
+    END IF;
+  END IF;
+
+  IF p_user_id IS NOT NULL THEN
+    UPDATE public.app_users
+    SET role = 'kepala_keluarga',
+        family_id = p_family_id,
+        member_id = COALESCE(p_member_id, member_id)
+    WHERE id = p_user_id AND role <> 'admin';
+
+    IF resolved_name IS NULL THEN
+      SELECT full_name INTO resolved_name FROM public.app_users WHERE id = p_user_id;
+    END IF;
+  END IF;
+
+  UPDATE public.families
+  SET head_member_id = p_member_id,
+      head_name = resolved_name
+  WHERE id = p_family_id
+  RETURNING * INTO updated_fam;
+
+  RETURN updated_fam;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_change_own_password(
+  p_current_password TEXT,
+  p_new_password TEXT,
+  p_new_email TEXT DEFAULT NULL
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  cur_uid UUID;
+  clean_email TEXT;
+BEGIN
+  IF NOT public.is_app_admin() THEN
+    RAISE EXCEPTION 'Hanya Admin yang dapat mengubah kredensial Admin.';
+  END IF;
+
+  SELECT user_id INTO cur_uid FROM public.current_session_info() LIMIT 1;
+  IF NOT EXISTS (
+    SELECT 1 FROM public.app_users
+    WHERE id = cur_uid
+      AND extensions.crypt(p_current_password, password_hash) = password_hash
+  ) THEN
+    RAISE EXCEPTION 'Kata sandi saat ini tidak sesuai.';
+  END IF;
+
+  IF char_length(COALESCE(trim(p_new_password), '')) < 6 THEN
+    RAISE EXCEPTION 'Kata sandi baru minimal 6 karakter.';
+  END IF;
+
+  clean_email := NULLIF(lower(trim(COALESCE(p_new_email, ''))), '');
+
+  UPDATE public.app_users
+  SET password_hash = extensions.crypt(p_new_password, extensions.gen_salt('bf', 10)),
+      email = COALESCE(clean_email, email)
+  WHERE id = cur_uid;
+
+  RETURN TRUE;
+END;
+$$;
+
+-- ============================================================================
+-- 8. HAK AKSES SCHEMA, TABEL & FUNGSI (TIDAK MEMBUKA TABEL USER/SESI)
 -- ============================================================================
 GRANT USAGE ON SCHEMA public TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO anon, authenticated;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+  public.families,
+  public.family_members,
+  public.family_generations,
+  public.family_relationships,
+  public.family_marriages,
+  public.family_events,
+  public.family_event_members,
+  public.family_gallery,
+  public.family_gallery_members,
+  public.family_documents,
+  public.family_settings,
+  public.family_activity_logs
+TO anon, authenticated;
+
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
 
-ALTER DEFAULT PRIVILEGES IN SCHEMA public
-  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO anon, authenticated;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public
-  GRANT USAGE, SELECT ON SEQUENCES TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION
+  public.get_auth_bootstrap_status(),
+  public.claim_initial_admin(TEXT, TEXT, TEXT),
+  public.login_app_user(TEXT, TEXT, TEXT, UUID),
+  public.open_public_family_session(UUID),
+  public.get_current_session(),
+  public.switch_admin_family(UUID),
+  public.logout_app_session(),
+  public.admin_list_users(),
+  public.admin_upsert_user(UUID, TEXT, UUID, UUID, TEXT, TEXT, TEXT, TEXT, BOOLEAN),
+  public.admin_delete_user(UUID),
+  public.admin_create_family(TEXT, TEXT, BOOLEAN),
+  public.admin_update_family(UUID, TEXT, TEXT, BOOLEAN),
+  public.admin_delete_family(UUID),
+  public.admin_assign_family_head(UUID, UUID, UUID),
+  public.admin_change_own_password(TEXT, TEXT, TEXT)
+TO anon, authenticated;
 
 -- ============================================================================
--- 4. KEBIJAKAN RLS — IDEMPOTEN TANPA OPERASI DESTRUKTIF
+-- 9. KEBIJAKAN RLS KETAT BERBASIS PERAN & PEMISAHAN KELUARGA (family_id)
 -- ============================================================================
--- Mode Publik aktif agar aplikasi dapat membaca & mengelola data keluarga tanpa login.
--- Untuk beralih ke Mode Privat di produksi terbuka, sesuaikan policy melalui
--- menu Authentication -> Policies di dashboard Supabase dan gunakan Edge Functions.
-
 DO $$
 BEGIN
+  -- app_users & app_sessions: terkunci total dari akses langsung REST
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'app_users' AND policyname = 'deny_direct_app_users') THEN
+    CREATE POLICY "deny_direct_app_users" ON public.app_users FOR ALL TO anon, authenticated USING (FALSE) WITH CHECK (FALSE);
+  ELSE
+    ALTER POLICY "deny_direct_app_users" ON public.app_users TO anon, authenticated USING (FALSE) WITH CHECK (FALSE);
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'app_sessions' AND policyname = 'deny_direct_app_sessions') THEN
+    CREATE POLICY "deny_direct_app_sessions" ON public.app_sessions FOR ALL TO anon, authenticated USING (FALSE) WITH CHECK (FALSE);
+  ELSE
+    ALTER POLICY "deny_direct_app_sessions" ON public.app_sessions TO anon, authenticated USING (FALSE) WITH CHECK (FALSE);
+  END IF;
+
+  -- families (Baca: admin atau keluarga aktif; Ubah/Hapus/Buat: Admin saja)
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'families' AND policyname = 'rbac_select_families') THEN
+    CREATE POLICY "rbac_select_families" ON public.families FOR SELECT TO anon, authenticated USING (public.can_read_family(id));
+  ELSE
+    ALTER POLICY "rbac_select_families" ON public.families TO anon, authenticated USING (public.can_read_family(id));
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'families' AND policyname = 'rbac_insert_families') THEN
+    CREATE POLICY "rbac_insert_families" ON public.families FOR INSERT TO anon, authenticated WITH CHECK (public.is_app_admin());
+  ELSE
+    ALTER POLICY "rbac_insert_families" ON public.families TO anon, authenticated WITH CHECK (public.is_app_admin());
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'families' AND policyname = 'rbac_update_families') THEN
+    CREATE POLICY "rbac_update_families" ON public.families FOR UPDATE TO anon, authenticated USING (public.is_app_admin()) WITH CHECK (public.is_app_admin());
+  ELSE
+    ALTER POLICY "rbac_update_families" ON public.families TO anon, authenticated USING (public.is_app_admin()) WITH CHECK (public.is_app_admin());
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'families' AND policyname = 'rbac_delete_families') THEN
+    CREATE POLICY "rbac_delete_families" ON public.families FOR DELETE TO anon, authenticated USING (public.is_app_admin() AND is_default = FALSE);
+  ELSE
+    ALTER POLICY "rbac_delete_families" ON public.families TO anon, authenticated USING (public.is_app_admin() AND is_default = FALSE);
+  END IF;
+
   -- family_members
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_members' AND policyname = 'public_select_family_members') THEN
-    CREATE POLICY "public_select_family_members" ON public.family_members FOR SELECT TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_select_family_members" ON public.family_members FOR SELECT TO anon, authenticated USING (public.can_read_family(family_id));
   ELSE
-    ALTER POLICY "public_select_family_members" ON public.family_members TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_select_family_members" ON public.family_members TO anon, authenticated USING (public.can_read_family(family_id));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_members' AND policyname = 'public_insert_family_members') THEN
-    CREATE POLICY "public_insert_family_members" ON public.family_members FOR INSERT TO anon, authenticated WITH CHECK (char_length(trim(full_name)) >= 1);
+    CREATE POLICY "public_insert_family_members" ON public.family_members FOR INSERT TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND char_length(trim(full_name)) >= 1);
   ELSE
-    ALTER POLICY "public_insert_family_members" ON public.family_members TO anon, authenticated WITH CHECK (char_length(trim(full_name)) >= 1);
+    ALTER POLICY "public_insert_family_members" ON public.family_members TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND char_length(trim(full_name)) >= 1);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_members' AND policyname = 'public_update_family_members') THEN
-    CREATE POLICY "public_update_family_members" ON public.family_members FOR UPDATE TO anon, authenticated USING (id IS NOT NULL) WITH CHECK (char_length(trim(full_name)) >= 1);
+    CREATE POLICY "public_update_family_members" ON public.family_members FOR UPDATE TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id) AND char_length(trim(full_name)) >= 1);
   ELSE
-    ALTER POLICY "public_update_family_members" ON public.family_members TO anon, authenticated USING (id IS NOT NULL) WITH CHECK (char_length(trim(full_name)) >= 1);
+    ALTER POLICY "public_update_family_members" ON public.family_members TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id) AND char_length(trim(full_name)) >= 1);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_members' AND policyname = 'public_delete_family_members') THEN
-    CREATE POLICY "public_delete_family_members" ON public.family_members FOR DELETE TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_delete_family_members" ON public.family_members FOR DELETE TO anon, authenticated USING (public.can_write_family(family_id));
   ELSE
-    ALTER POLICY "public_delete_family_members" ON public.family_members TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_delete_family_members" ON public.family_members TO anon, authenticated USING (public.can_write_family(family_id));
+  END IF;
+
+  -- family_generations (Anggota hanya baca; Admin & Kepala Keluarga kelola keluarganya)
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_generations' AND policyname = 'rbac_select_family_generations') THEN
+    CREATE POLICY "rbac_select_family_generations" ON public.family_generations FOR SELECT TO anon, authenticated USING (public.can_read_family(family_id));
+  ELSE
+    ALTER POLICY "rbac_select_family_generations" ON public.family_generations TO anon, authenticated USING (public.can_read_family(family_id));
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_generations' AND policyname = 'rbac_insert_family_generations') THEN
+    CREATE POLICY "rbac_insert_family_generations" ON public.family_generations FOR INSERT TO anon, authenticated WITH CHECK (public.can_write_family(family_id));
+  ELSE
+    ALTER POLICY "rbac_insert_family_generations" ON public.family_generations TO anon, authenticated WITH CHECK (public.can_write_family(family_id));
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_generations' AND policyname = 'rbac_update_family_generations') THEN
+    CREATE POLICY "rbac_update_family_generations" ON public.family_generations FOR UPDATE TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id));
+  ELSE
+    ALTER POLICY "rbac_update_family_generations" ON public.family_generations TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id));
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_generations' AND policyname = 'rbac_delete_family_generations') THEN
+    CREATE POLICY "rbac_delete_family_generations" ON public.family_generations FOR DELETE TO anon, authenticated USING (public.can_write_family(family_id));
+  ELSE
+    ALTER POLICY "rbac_delete_family_generations" ON public.family_generations TO anon, authenticated USING (public.can_write_family(family_id));
   END IF;
 
   -- family_relationships
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_relationships' AND policyname = 'public_select_family_relationships') THEN
-    CREATE POLICY "public_select_family_relationships" ON public.family_relationships FOR SELECT TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_select_family_relationships" ON public.family_relationships FOR SELECT TO anon, authenticated USING (public.can_read_family(family_id));
   ELSE
-    ALTER POLICY "public_select_family_relationships" ON public.family_relationships TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_select_family_relationships" ON public.family_relationships TO anon, authenticated USING (public.can_read_family(family_id));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_relationships' AND policyname = 'public_insert_family_relationships') THEN
-    CREATE POLICY "public_insert_family_relationships" ON public.family_relationships FOR INSERT TO anon, authenticated WITH CHECK (person_id <> related_person_id);
+    CREATE POLICY "public_insert_family_relationships" ON public.family_relationships FOR INSERT TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND person_id <> related_person_id);
   ELSE
-    ALTER POLICY "public_insert_family_relationships" ON public.family_relationships TO anon, authenticated WITH CHECK (person_id <> related_person_id);
+    ALTER POLICY "public_insert_family_relationships" ON public.family_relationships TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND person_id <> related_person_id);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_relationships' AND policyname = 'public_update_family_relationships') THEN
-    CREATE POLICY "public_update_family_relationships" ON public.family_relationships FOR UPDATE TO anon, authenticated USING (id IS NOT NULL) WITH CHECK (person_id <> related_person_id);
+    CREATE POLICY "public_update_family_relationships" ON public.family_relationships FOR UPDATE TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id) AND person_id <> related_person_id);
   ELSE
-    ALTER POLICY "public_update_family_relationships" ON public.family_relationships TO anon, authenticated USING (id IS NOT NULL) WITH CHECK (person_id <> related_person_id);
+    ALTER POLICY "public_update_family_relationships" ON public.family_relationships TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id) AND person_id <> related_person_id);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_relationships' AND policyname = 'public_delete_family_relationships') THEN
-    CREATE POLICY "public_delete_family_relationships" ON public.family_relationships FOR DELETE TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_delete_family_relationships" ON public.family_relationships FOR DELETE TO anon, authenticated USING (public.can_write_family(family_id));
   ELSE
-    ALTER POLICY "public_delete_family_relationships" ON public.family_relationships TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_delete_family_relationships" ON public.family_relationships TO anon, authenticated USING (public.can_write_family(family_id));
   END IF;
 
   -- family_marriages
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_marriages' AND policyname = 'public_select_family_marriages') THEN
-    CREATE POLICY "public_select_family_marriages" ON public.family_marriages FOR SELECT TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_select_family_marriages" ON public.family_marriages FOR SELECT TO anon, authenticated USING (public.can_read_family(family_id));
   ELSE
-    ALTER POLICY "public_select_family_marriages" ON public.family_marriages TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_select_family_marriages" ON public.family_marriages TO anon, authenticated USING (public.can_read_family(family_id));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_marriages' AND policyname = 'public_insert_family_marriages') THEN
-    CREATE POLICY "public_insert_family_marriages" ON public.family_marriages FOR INSERT TO anon, authenticated WITH CHECK (person_one_id <> person_two_id);
+    CREATE POLICY "public_insert_family_marriages" ON public.family_marriages FOR INSERT TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND person_one_id <> person_two_id);
   ELSE
-    ALTER POLICY "public_insert_family_marriages" ON public.family_marriages TO anon, authenticated WITH CHECK (person_one_id <> person_two_id);
+    ALTER POLICY "public_insert_family_marriages" ON public.family_marriages TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND person_one_id <> person_two_id);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_marriages' AND policyname = 'public_update_family_marriages') THEN
-    CREATE POLICY "public_update_family_marriages" ON public.family_marriages FOR UPDATE TO anon, authenticated USING (id IS NOT NULL) WITH CHECK (person_one_id <> person_two_id);
+    CREATE POLICY "public_update_family_marriages" ON public.family_marriages FOR UPDATE TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id) AND person_one_id <> person_two_id);
   ELSE
-    ALTER POLICY "public_update_family_marriages" ON public.family_marriages TO anon, authenticated USING (id IS NOT NULL) WITH CHECK (person_one_id <> person_two_id);
+    ALTER POLICY "public_update_family_marriages" ON public.family_marriages TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id) AND person_one_id <> person_two_id);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_marriages' AND policyname = 'public_delete_family_marriages') THEN
-    CREATE POLICY "public_delete_family_marriages" ON public.family_marriages FOR DELETE TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_delete_family_marriages" ON public.family_marriages FOR DELETE TO anon, authenticated USING (public.can_write_family(family_id));
   ELSE
-    ALTER POLICY "public_delete_family_marriages" ON public.family_marriages TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_delete_family_marriages" ON public.family_marriages TO anon, authenticated USING (public.can_write_family(family_id));
   END IF;
 
   -- family_events
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_events' AND policyname = 'public_select_family_events') THEN
-    CREATE POLICY "public_select_family_events" ON public.family_events FOR SELECT TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_select_family_events" ON public.family_events FOR SELECT TO anon, authenticated USING (public.can_read_family(family_id));
   ELSE
-    ALTER POLICY "public_select_family_events" ON public.family_events TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_select_family_events" ON public.family_events TO anon, authenticated USING (public.can_read_family(family_id));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_events' AND policyname = 'public_insert_family_events') THEN
-    CREATE POLICY "public_insert_family_events" ON public.family_events FOR INSERT TO anon, authenticated WITH CHECK (char_length(trim(title)) >= 1);
+    CREATE POLICY "public_insert_family_events" ON public.family_events FOR INSERT TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND char_length(trim(title)) >= 1);
   ELSE
-    ALTER POLICY "public_insert_family_events" ON public.family_events TO anon, authenticated WITH CHECK (char_length(trim(title)) >= 1);
+    ALTER POLICY "public_insert_family_events" ON public.family_events TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND char_length(trim(title)) >= 1);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_events' AND policyname = 'public_update_family_events') THEN
-    CREATE POLICY "public_update_family_events" ON public.family_events FOR UPDATE TO anon, authenticated USING (id IS NOT NULL) WITH CHECK (char_length(trim(title)) >= 1);
+    CREATE POLICY "public_update_family_events" ON public.family_events FOR UPDATE TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id) AND char_length(trim(title)) >= 1);
   ELSE
-    ALTER POLICY "public_update_family_events" ON public.family_events TO anon, authenticated USING (id IS NOT NULL) WITH CHECK (char_length(trim(title)) >= 1);
+    ALTER POLICY "public_update_family_events" ON public.family_events TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id) AND char_length(trim(title)) >= 1);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_events' AND policyname = 'public_delete_family_events') THEN
-    CREATE POLICY "public_delete_family_events" ON public.family_events FOR DELETE TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_delete_family_events" ON public.family_events FOR DELETE TO anon, authenticated USING (public.can_write_family(family_id));
   ELSE
-    ALTER POLICY "public_delete_family_events" ON public.family_events TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_delete_family_events" ON public.family_events TO anon, authenticated USING (public.can_write_family(family_id));
   END IF;
 
   -- family_event_members
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_event_members' AND policyname = 'public_select_family_event_members') THEN
-    CREATE POLICY "public_select_family_event_members" ON public.family_event_members FOR SELECT TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_select_family_event_members" ON public.family_event_members FOR SELECT TO anon, authenticated USING (public.can_read_family(family_id));
   ELSE
-    ALTER POLICY "public_select_family_event_members" ON public.family_event_members TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_select_family_event_members" ON public.family_event_members TO anon, authenticated USING (public.can_read_family(family_id));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_event_members' AND policyname = 'public_insert_family_event_members') THEN
-    CREATE POLICY "public_insert_family_event_members" ON public.family_event_members FOR INSERT TO anon, authenticated WITH CHECK (event_id IS NOT NULL AND member_id IS NOT NULL);
+    CREATE POLICY "public_insert_family_event_members" ON public.family_event_members FOR INSERT TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND event_id IS NOT NULL AND member_id IS NOT NULL);
   ELSE
-    ALTER POLICY "public_insert_family_event_members" ON public.family_event_members TO anon, authenticated WITH CHECK (event_id IS NOT NULL AND member_id IS NOT NULL);
+    ALTER POLICY "public_insert_family_event_members" ON public.family_event_members TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND event_id IS NOT NULL AND member_id IS NOT NULL);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_event_members' AND policyname = 'public_update_family_event_members') THEN
-    CREATE POLICY "public_update_family_event_members" ON public.family_event_members FOR UPDATE TO anon, authenticated USING (id IS NOT NULL) WITH CHECK (event_id IS NOT NULL AND member_id IS NOT NULL);
+    CREATE POLICY "public_update_family_event_members" ON public.family_event_members FOR UPDATE TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id) AND event_id IS NOT NULL AND member_id IS NOT NULL);
   ELSE
-    ALTER POLICY "public_update_family_event_members" ON public.family_event_members TO anon, authenticated USING (id IS NOT NULL) WITH CHECK (event_id IS NOT NULL AND member_id IS NOT NULL);
+    ALTER POLICY "public_update_family_event_members" ON public.family_event_members TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id) AND event_id IS NOT NULL AND member_id IS NOT NULL);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_event_members' AND policyname = 'public_delete_family_event_members') THEN
-    CREATE POLICY "public_delete_family_event_members" ON public.family_event_members FOR DELETE TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_delete_family_event_members" ON public.family_event_members FOR DELETE TO anon, authenticated USING (public.can_write_family(family_id));
   ELSE
-    ALTER POLICY "public_delete_family_event_members" ON public.family_event_members TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_delete_family_event_members" ON public.family_event_members TO anon, authenticated USING (public.can_write_family(family_id));
   END IF;
 
   -- family_gallery
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_gallery' AND policyname = 'public_select_family_gallery') THEN
-    CREATE POLICY "public_select_family_gallery" ON public.family_gallery FOR SELECT TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_select_family_gallery" ON public.family_gallery FOR SELECT TO anon, authenticated USING (public.can_read_family(family_id));
   ELSE
-    ALTER POLICY "public_select_family_gallery" ON public.family_gallery TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_select_family_gallery" ON public.family_gallery TO anon, authenticated USING (public.can_read_family(family_id));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_gallery' AND policyname = 'public_insert_family_gallery') THEN
-    CREATE POLICY "public_insert_family_gallery" ON public.family_gallery FOR INSERT TO anon, authenticated WITH CHECK (char_length(trim(title)) >= 1 AND char_length(trim(image_url)) >= 1);
+    CREATE POLICY "public_insert_family_gallery" ON public.family_gallery FOR INSERT TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND char_length(trim(title)) >= 1 AND char_length(trim(image_url)) >= 1);
   ELSE
-    ALTER POLICY "public_insert_family_gallery" ON public.family_gallery TO anon, authenticated WITH CHECK (char_length(trim(title)) >= 1 AND char_length(trim(image_url)) >= 1);
+    ALTER POLICY "public_insert_family_gallery" ON public.family_gallery TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND char_length(trim(title)) >= 1 AND char_length(trim(image_url)) >= 1);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_gallery' AND policyname = 'public_update_family_gallery') THEN
-    CREATE POLICY "public_update_family_gallery" ON public.family_gallery FOR UPDATE TO anon, authenticated USING (id IS NOT NULL) WITH CHECK (char_length(trim(title)) >= 1);
+    CREATE POLICY "public_update_family_gallery" ON public.family_gallery FOR UPDATE TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id) AND char_length(trim(title)) >= 1);
   ELSE
-    ALTER POLICY "public_update_family_gallery" ON public.family_gallery TO anon, authenticated USING (id IS NOT NULL) WITH CHECK (char_length(trim(title)) >= 1);
+    ALTER POLICY "public_update_family_gallery" ON public.family_gallery TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id) AND char_length(trim(title)) >= 1);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_gallery' AND policyname = 'public_delete_family_gallery') THEN
-    CREATE POLICY "public_delete_family_gallery" ON public.family_gallery FOR DELETE TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_delete_family_gallery" ON public.family_gallery FOR DELETE TO anon, authenticated USING (public.can_write_family(family_id));
   ELSE
-    ALTER POLICY "public_delete_family_gallery" ON public.family_gallery TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_delete_family_gallery" ON public.family_gallery TO anon, authenticated USING (public.can_write_family(family_id));
   END IF;
 
   -- family_gallery_members
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_gallery_members' AND policyname = 'public_select_family_gallery_members') THEN
-    CREATE POLICY "public_select_family_gallery_members" ON public.family_gallery_members FOR SELECT TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_select_family_gallery_members" ON public.family_gallery_members FOR SELECT TO anon, authenticated USING (public.can_read_family(family_id));
   ELSE
-    ALTER POLICY "public_select_family_gallery_members" ON public.family_gallery_members TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_select_family_gallery_members" ON public.family_gallery_members TO anon, authenticated USING (public.can_read_family(family_id));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_gallery_members' AND policyname = 'public_insert_family_gallery_members') THEN
-    CREATE POLICY "public_insert_family_gallery_members" ON public.family_gallery_members FOR INSERT TO anon, authenticated WITH CHECK (gallery_id IS NOT NULL AND member_id IS NOT NULL);
+    CREATE POLICY "public_insert_family_gallery_members" ON public.family_gallery_members FOR INSERT TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND gallery_id IS NOT NULL AND member_id IS NOT NULL);
   ELSE
-    ALTER POLICY "public_insert_family_gallery_members" ON public.family_gallery_members TO anon, authenticated WITH CHECK (gallery_id IS NOT NULL AND member_id IS NOT NULL);
+    ALTER POLICY "public_insert_family_gallery_members" ON public.family_gallery_members TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND gallery_id IS NOT NULL AND member_id IS NOT NULL);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_gallery_members' AND policyname = 'public_update_family_gallery_members') THEN
-    CREATE POLICY "public_update_family_gallery_members" ON public.family_gallery_members FOR UPDATE TO anon, authenticated USING (id IS NOT NULL) WITH CHECK (gallery_id IS NOT NULL AND member_id IS NOT NULL);
+    CREATE POLICY "public_update_family_gallery_members" ON public.family_gallery_members FOR UPDATE TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id) AND gallery_id IS NOT NULL AND member_id IS NOT NULL);
   ELSE
-    ALTER POLICY "public_update_family_gallery_members" ON public.family_gallery_members TO anon, authenticated USING (id IS NOT NULL) WITH CHECK (gallery_id IS NOT NULL AND member_id IS NOT NULL);
+    ALTER POLICY "public_update_family_gallery_members" ON public.family_gallery_members TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id) AND gallery_id IS NOT NULL AND member_id IS NOT NULL);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_gallery_members' AND policyname = 'public_delete_family_gallery_members') THEN
-    CREATE POLICY "public_delete_family_gallery_members" ON public.family_gallery_members FOR DELETE TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_delete_family_gallery_members" ON public.family_gallery_members FOR DELETE TO anon, authenticated USING (public.can_write_family(family_id));
   ELSE
-    ALTER POLICY "public_delete_family_gallery_members" ON public.family_gallery_members TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_delete_family_gallery_members" ON public.family_gallery_members TO anon, authenticated USING (public.can_write_family(family_id));
   END IF;
 
   -- family_documents
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_documents' AND policyname = 'public_select_family_documents') THEN
-    CREATE POLICY "public_select_family_documents" ON public.family_documents FOR SELECT TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_select_family_documents" ON public.family_documents FOR SELECT TO anon, authenticated USING (public.can_read_family(family_id));
   ELSE
-    ALTER POLICY "public_select_family_documents" ON public.family_documents TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_select_family_documents" ON public.family_documents TO anon, authenticated USING (public.can_read_family(family_id));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_documents' AND policyname = 'public_insert_family_documents') THEN
-    CREATE POLICY "public_insert_family_documents" ON public.family_documents FOR INSERT TO anon, authenticated WITH CHECK (char_length(trim(document_name)) >= 1 AND char_length(trim(file_url)) >= 1);
+    CREATE POLICY "public_insert_family_documents" ON public.family_documents FOR INSERT TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND char_length(trim(document_name)) >= 1 AND char_length(trim(file_url)) >= 1);
   ELSE
-    ALTER POLICY "public_insert_family_documents" ON public.family_documents TO anon, authenticated WITH CHECK (char_length(trim(document_name)) >= 1 AND char_length(trim(file_url)) >= 1);
+    ALTER POLICY "public_insert_family_documents" ON public.family_documents TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND char_length(trim(document_name)) >= 1 AND char_length(trim(file_url)) >= 1);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_documents' AND policyname = 'public_update_family_documents') THEN
-    CREATE POLICY "public_update_family_documents" ON public.family_documents FOR UPDATE TO anon, authenticated USING (id IS NOT NULL) WITH CHECK (char_length(trim(document_name)) >= 1);
+    CREATE POLICY "public_update_family_documents" ON public.family_documents FOR UPDATE TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id) AND char_length(trim(document_name)) >= 1);
   ELSE
-    ALTER POLICY "public_update_family_documents" ON public.family_documents TO anon, authenticated USING (id IS NOT NULL) WITH CHECK (char_length(trim(document_name)) >= 1);
+    ALTER POLICY "public_update_family_documents" ON public.family_documents TO anon, authenticated USING (public.can_write_family(family_id)) WITH CHECK (public.can_write_family(family_id) AND char_length(trim(document_name)) >= 1);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_documents' AND policyname = 'public_delete_family_documents') THEN
-    CREATE POLICY "public_delete_family_documents" ON public.family_documents FOR DELETE TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_delete_family_documents" ON public.family_documents FOR DELETE TO anon, authenticated USING (public.can_write_family(family_id));
   ELSE
-    ALTER POLICY "public_delete_family_documents" ON public.family_documents TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_delete_family_documents" ON public.family_documents TO anon, authenticated USING (public.can_write_family(family_id));
   END IF;
 
-  -- family_settings
+  -- family_settings (Pengaturan Silsilah & Keamanan: hanya ADMIN yang boleh ubah!)
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_settings' AND policyname = 'public_select_family_settings') THEN
-    CREATE POLICY "public_select_family_settings" ON public.family_settings FOR SELECT TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_select_family_settings" ON public.family_settings FOR SELECT TO anon, authenticated USING (public.can_read_family(family_id));
   ELSE
-    ALTER POLICY "public_select_family_settings" ON public.family_settings TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_select_family_settings" ON public.family_settings TO anon, authenticated USING (public.can_read_family(family_id));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_settings' AND policyname = 'public_insert_family_settings') THEN
-    CREATE POLICY "public_insert_family_settings" ON public.family_settings FOR INSERT TO anon, authenticated WITH CHECK (char_length(trim(family_name)) >= 1);
+    CREATE POLICY "public_insert_family_settings" ON public.family_settings FOR INSERT TO anon, authenticated WITH CHECK (public.is_app_admin() AND char_length(trim(family_name)) >= 1);
   ELSE
-    ALTER POLICY "public_insert_family_settings" ON public.family_settings TO anon, authenticated WITH CHECK (char_length(trim(family_name)) >= 1);
+    ALTER POLICY "public_insert_family_settings" ON public.family_settings TO anon, authenticated WITH CHECK (public.is_app_admin() AND char_length(trim(family_name)) >= 1);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_settings' AND policyname = 'public_update_family_settings') THEN
-    CREATE POLICY "public_update_family_settings" ON public.family_settings FOR UPDATE TO anon, authenticated USING (id IS NOT NULL) WITH CHECK (char_length(trim(family_name)) >= 1);
+    CREATE POLICY "public_update_family_settings" ON public.family_settings FOR UPDATE TO anon, authenticated USING (public.is_app_admin()) WITH CHECK (public.is_app_admin() AND char_length(trim(family_name)) >= 1);
   ELSE
-    ALTER POLICY "public_update_family_settings" ON public.family_settings TO anon, authenticated USING (id IS NOT NULL) WITH CHECK (char_length(trim(family_name)) >= 1);
+    ALTER POLICY "public_update_family_settings" ON public.family_settings TO anon, authenticated USING (public.is_app_admin()) WITH CHECK (public.is_app_admin() AND char_length(trim(family_name)) >= 1);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_settings' AND policyname = 'public_delete_family_settings') THEN
-    CREATE POLICY "public_delete_family_settings" ON public.family_settings FOR DELETE TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_delete_family_settings" ON public.family_settings FOR DELETE TO anon, authenticated USING (public.is_app_admin());
   ELSE
-    ALTER POLICY "public_delete_family_settings" ON public.family_settings TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_delete_family_settings" ON public.family_settings TO anon, authenticated USING (public.is_app_admin());
   END IF;
 
   -- family_activity_logs
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_activity_logs' AND policyname = 'public_select_family_activity_logs') THEN
-    CREATE POLICY "public_select_family_activity_logs" ON public.family_activity_logs FOR SELECT TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_select_family_activity_logs" ON public.family_activity_logs FOR SELECT TO anon, authenticated USING (public.can_read_family(family_id));
   ELSE
-    ALTER POLICY "public_select_family_activity_logs" ON public.family_activity_logs TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_select_family_activity_logs" ON public.family_activity_logs TO anon, authenticated USING (public.can_read_family(family_id));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_activity_logs' AND policyname = 'public_insert_family_activity_logs') THEN
-    CREATE POLICY "public_insert_family_activity_logs" ON public.family_activity_logs FOR INSERT TO anon, authenticated WITH CHECK (char_length(trim(description)) >= 1);
+    CREATE POLICY "public_insert_family_activity_logs" ON public.family_activity_logs FOR INSERT TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND char_length(trim(description)) >= 1);
   ELSE
-    ALTER POLICY "public_insert_family_activity_logs" ON public.family_activity_logs TO anon, authenticated WITH CHECK (char_length(trim(description)) >= 1);
+    ALTER POLICY "public_insert_family_activity_logs" ON public.family_activity_logs TO anon, authenticated WITH CHECK (public.can_write_family(family_id) AND char_length(trim(description)) >= 1);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_activity_logs' AND policyname = 'public_delete_family_activity_logs') THEN
-    CREATE POLICY "public_delete_family_activity_logs" ON public.family_activity_logs FOR DELETE TO anon, authenticated USING (id IS NOT NULL);
+    CREATE POLICY "public_delete_family_activity_logs" ON public.family_activity_logs FOR DELETE TO anon, authenticated USING (public.is_app_admin());
   ELSE
-    ALTER POLICY "public_delete_family_activity_logs" ON public.family_activity_logs TO anon, authenticated USING (id IS NOT NULL);
+    ALTER POLICY "public_delete_family_activity_logs" ON public.family_activity_logs TO anon, authenticated USING (public.is_app_admin());
   END IF;
 END $$;
 
 -- ============================================================================
--- 5. SUPABASE REALTIME PUBLICATION (SINKRONISASI ANTAR PENGGUNA)
+-- 10. SUPABASE REALTIME PUBLICATION (TANPA TABEL SENSITIF)
 -- ============================================================================
 DO $$
 DECLARE
@@ -586,7 +2005,9 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
     FOR tbl IN
       SELECT unnest(ARRAY[
+        'families',
         'family_members',
+        'family_generations',
         'family_relationships',
         'family_marriages',
         'family_events',
@@ -612,7 +2033,7 @@ BEGIN
 END $$;
 
 -- ============================================================================
--- 6. SUPABASE STORAGE BUCKETS & STORAGE RLS POLICIES (LOGO, FOTO, GALERI, DOKUMEN)
+-- 11. SUPABASE STORAGE BUCKETS & STORAGE RLS PER KELUARGA
 -- ============================================================================
 INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 VALUES
@@ -639,42 +2060,42 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'storage_public_read_photos') THEN
     CREATE POLICY "storage_public_read_photos" ON storage.objects
       FOR SELECT TO anon, authenticated
-      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents'));
+      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_read_storage_object(bucket_id, name));
   ELSE
     ALTER POLICY "storage_public_read_photos" ON storage.objects
       TO anon, authenticated
-      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents'));
+      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_read_storage_object(bucket_id, name));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'storage_public_insert_files') THEN
     CREATE POLICY "storage_public_insert_files" ON storage.objects
       FOR INSERT TO anon, authenticated
-      WITH CHECK (bucket_id IN ('family-photos', 'family-gallery', 'family-documents'));
+      WITH CHECK (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(name));
   ELSE
     ALTER POLICY "storage_public_insert_files" ON storage.objects
       TO anon, authenticated
-      WITH CHECK (bucket_id IN ('family-photos', 'family-gallery', 'family-documents'));
+      WITH CHECK (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(name));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'storage_public_update_files') THEN
     CREATE POLICY "storage_public_update_files" ON storage.objects
       FOR UPDATE TO anon, authenticated
-      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents'))
-      WITH CHECK (bucket_id IN ('family-photos', 'family-gallery', 'family-documents'));
+      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(name))
+      WITH CHECK (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(name));
   ELSE
     ALTER POLICY "storage_public_update_files" ON storage.objects
       TO anon, authenticated
-      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents'))
-      WITH CHECK (bucket_id IN ('family-photos', 'family-gallery', 'family-documents'));
+      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(name))
+      WITH CHECK (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(name));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'storage_public_delete_files') THEN
     CREATE POLICY "storage_public_delete_files" ON storage.objects
       FOR DELETE TO anon, authenticated
-      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents'));
+      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(name));
   ELSE
     ALTER POLICY "storage_public_delete_files" ON storage.objects
       TO anon, authenticated
-      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents'));
+      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(name));
   END IF;
 END $$;

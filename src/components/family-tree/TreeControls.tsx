@@ -80,10 +80,9 @@ export function TreeControls({
     : [];
 
   return (
-    <div className="no-print space-y-3 rounded-xl border border-[#E4DFD5] bg-white p-3.5">
+    <div className="no-print space-y-3 rounded-xl border border-[#E4DFD5] bg-white p-3.5 dark:border-[#24362C] dark:bg-[#15201A]">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        {/* View Mode Switcher */}
-        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[#F3EFE6] p-1">
+        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[#F3EFE6] p-1 dark:bg-[#1D2B24]">
           {VIEW_MODES.map((m) => (
             <button
               key={m.id}
@@ -91,8 +90,8 @@ export function TreeControls({
               onClick={() => onChangeViewMode(m.id)}
               className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                 viewMode === m.id
-                  ? 'bg-[#1B3B2B] text-white'
-                  : 'text-[#49574F] hover:text-[#1A241E]'
+                  ? 'bg-[#1B3B2B] text-white dark:bg-[#2E5D46]'
+                  : 'text-[#49574F] hover:text-[#1A241E] dark:text-[#A4B8AC] dark:hover:text-white'
               }`}
             >
               {m.label}
@@ -100,13 +99,12 @@ export function TreeControls({
           ))}
         </div>
 
-        {/* Viewport & Export Controls */}
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={onZoomIn}
             title="Perbesar (Zoom In)"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#DCD5C9] bg-white text-[#34423A] hover:bg-[#F3EFE6]"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#DCD5C9] bg-white text-[#34423A] hover:bg-[#F3EFE6] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#D5E1DA] dark:hover:bg-[#22342B]"
           >
             <ZoomIn className="h-3.5 w-3.5" />
           </button>
@@ -114,7 +112,7 @@ export function TreeControls({
             type="button"
             onClick={onZoomOut}
             title="Perkecil (Zoom Out)"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#DCD5C9] bg-white text-[#34423A] hover:bg-[#F3EFE6]"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#DCD5C9] bg-white text-[#34423A] hover:bg-[#F3EFE6] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#D5E1DA] dark:hover:bg-[#22342B]"
           >
             <ZoomOut className="h-3.5 w-3.5" />
           </button>
@@ -122,7 +120,7 @@ export function TreeControls({
             type="button"
             onClick={onFitView}
             title="Sesuaikan Layar"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#34423A] hover:bg-[#F3EFE6]"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#34423A] hover:bg-[#F3EFE6] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#D5E1DA] dark:hover:bg-[#22342B]"
           >
             <Expand className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Fit</span>
@@ -131,7 +129,7 @@ export function TreeControls({
             type="button"
             onClick={onResetView}
             title="Reset Tampilan"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#34423A] hover:bg-[#F3EFE6]"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#34423A] hover:bg-[#F3EFE6] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#D5E1DA] dark:hover:bg-[#22342B]"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Reset</span>
@@ -140,7 +138,7 @@ export function TreeControls({
             type="button"
             onClick={onExpandAll}
             title="Buka semua cabang"
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#34423A] hover:bg-[#F3EFE6]"
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#34423A] hover:bg-[#F3EFE6] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#D5E1DA] dark:hover:bg-[#22342B]"
           >
             <Maximize2 className="h-3.5 w-3.5" />
             <span className="hidden xl:inline">Buka Cabang</span>
@@ -149,19 +147,19 @@ export function TreeControls({
             type="button"
             onClick={onCollapseAll}
             title="Lipat cabang bawah"
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#34423A] hover:bg-[#F3EFE6]"
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#34423A] hover:bg-[#F3EFE6] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#D5E1DA] dark:hover:bg-[#22342B]"
           >
             <Minimize2 className="h-3.5 w-3.5" />
             <span className="hidden xl:inline">Lipat Cabang</span>
           </button>
 
-          <div className="mx-1 hidden h-5 w-px bg-[#E4DFD5] sm:block" />
+          <div className="mx-1 hidden h-5 w-px bg-[#E4DFD5] dark:bg-[#2A3D32] sm:block" />
 
           <button
             type="button"
             onClick={onExportPng}
             disabled={exporting}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#1B3B2B] hover:bg-[#F3EFE6] disabled:opacity-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#1B3B2B] hover:bg-[#F3EFE6] disabled:opacity-50 dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#9EDBBA] dark:hover:bg-[#22342B]"
           >
             <Download className="h-3.5 w-3.5" />
             <span>PNG</span>
@@ -170,7 +168,7 @@ export function TreeControls({
             type="button"
             onClick={onExportPdf}
             disabled={exporting}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#1B3B2B] hover:bg-[#F3EFE6] disabled:opacity-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#1B3B2B] hover:bg-[#F3EFE6] disabled:opacity-50 dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#9EDBBA] dark:hover:bg-[#22342B]"
           >
             <FileDown className="h-3.5 w-3.5" />
             <span>PDF</span>
@@ -178,7 +176,7 @@ export function TreeControls({
           <button
             type="button"
             onClick={onPrint}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#34423A] hover:bg-[#F3EFE6]"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCD5C9] bg-white px-2.5 text-xs font-medium text-[#34423A] hover:bg-[#F3EFE6] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#D5E1DA] dark:hover:bg-[#22342B]"
           >
             <Printer className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Cetak</span>
@@ -186,28 +184,27 @@ export function TreeControls({
         </div>
       </div>
 
-      {/* Search, Focus Member, and Generation Filter */}
       <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
         <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[#6D7B72]" />
+          <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[#6D7B72] dark:text-[#92A69B]" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => onChangeSearchQuery(e.target.value)}
             placeholder="Cari nama atau panggilan di bagan..."
-            className="w-full rounded-lg border border-[#DCD5C9] bg-[#FCFBF8] py-1.5 pl-8 pr-3 text-xs text-[#1A241E] focus:border-[#1B3B2B] focus:bg-white focus:outline-none"
+            className="w-full rounded-lg border border-[#DCD5C9] bg-[#FCFBF8] py-1.5 pl-8 pr-3 text-xs text-[#1A241E] focus:border-[#1B3B2B] focus:bg-white focus:outline-none dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF] dark:focus:bg-[#101914]"
           />
           {searchMatches.length > 0 && (
-            <div className="absolute left-0 right-0 top-full z-30 mt-1 rounded-xl border border-[#DCD5C9] bg-white py-1 shadow-lg">
+            <div className="absolute left-0 right-0 top-full z-30 mt-1 rounded-xl border border-[#DCD5C9] bg-white py-1 shadow-lg dark:border-[#2F4237] dark:bg-[#15201A]">
               {searchMatches.map((m) => (
                 <button
                   key={m.id}
                   type="button"
                   onClick={() => onSelectSearchMatch(m.id)}
-                  className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-[#F3EFE6]"
+                  className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-[#F3EFE6] dark:hover:bg-[#1E2E25]"
                 >
-                  <span className="font-medium text-[#1A241E]">{m.full_name}</span>
-                  {m.nickname && <span className="text-[#6D7B72]">{m.nickname}</span>}
+                  <span className="font-medium text-[#1A241E] dark:text-[#ECF1EE]">{m.full_name}</span>
+                  {m.nickname && <span className="text-[#6D7B72] dark:text-[#92A69B]">{m.nickname}</span>}
                 </button>
               ))}
             </div>
@@ -218,7 +215,7 @@ export function TreeControls({
           <select
             value={focusMemberId || ''}
             onChange={(e) => onChangeFocusMember(e.target.value || null)}
-            className="w-full rounded-lg border border-[#DCD5C9] bg-[#FCFBF8] px-3 py-1.5 text-xs text-[#1A241E] focus:border-[#1B3B2B] focus:outline-none"
+            className="w-full rounded-lg border border-[#DCD5C9] bg-[#FCFBF8] px-3 py-1.5 text-xs text-[#1A241E] focus:border-[#1B3B2B] focus:outline-none dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
           >
             <option value="">Fokus Anggota: Pilih anggota...</option>
             {members.map((m) => (
@@ -237,7 +234,7 @@ export function TreeControls({
                 e.target.value === 'all' ? 'all' : Number(e.target.value)
               )
             }
-            className="w-full rounded-lg border border-[#DCD5C9] bg-[#FCFBF8] px-3 py-1.5 text-xs text-[#1A241E] focus:border-[#1B3B2B] focus:outline-none"
+            className="w-full rounded-lg border border-[#DCD5C9] bg-[#FCFBF8] px-3 py-1.5 text-xs text-[#1A241E] focus:border-[#1B3B2B] focus:outline-none dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
           >
             <option value="all">Filter Generasi: Semua Generasi</option>
             {availableGenerations.map((g) => (

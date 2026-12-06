@@ -23,7 +23,7 @@
 
 **Silsilah Keluarga (Family Tree Management System)** adalah aplikasi web modern yang dirancang sebagai pusat dokumentasi nasab, sejarah, relasi keluarga, foto kenangan, dan arsip dokumen keluarga dari generasi ke generasi.
 
-Aplikasi ini dirancang dengan pendekatan **akses langsung tanpa sistem login atau registrasi**, sehingga seluruh anggota keluarga dapat langsung membuka dashboard, menelusuri bagan pohon silsilah interaktif, serta mengelola data secara kolaboratif dan **realtime** melalui **Supabase PostgreSQL**, **Supabase Realtime**, dan **Supabase Storage**.
+Aplikasi ini kini dilengkapi **sistem kontrol akses berbasis peran (RBAC)** — **Admin**, **Kepala Keluarga**, dan **Anggota / Mode Baca** — serta **pemisahan pohon keluarga per `family_id`** yang ditegakkan langsung di level **PostgreSQL Row Level Security (RLS)**, dukungan **Mode Siang & Mode Malam**, dan sinkronisasi **realtime** melalui **Supabase PostgreSQL**, **Supabase Realtime**, dan **Supabase Storage**.
 
 ---
 
@@ -68,8 +68,17 @@ Aplikasi ini dirancang dengan pendekatan **akses langsung tanpa sistem login ata
 ### 7. 🕰️ Timeline Sejarah Keluarga
 - Linimasa kronologis peristiwa penting keluarga (kelahiran, pernikahan, kelahiran anak, pendidikan, karier, perpindahan domisili, reuni, wafat) dengan filter kategori dan keterkaitan anggota.
 
-### 8. ⚙️ Pengaturan Identitas & Logo Keluarga
-- Pengaturan nama keluarga/bani, deskripsi sejarah singkat, kustomisasi label 6 generasi, serta unggah & hapus **logo/lambang keluarga** yang langsung tersimpan ke database dan tampil pada sidebar desktop maupun seluler.
+### 8. ⚙️ Pengaturan Identitas, Logo, & Mode Tampilan
+- Pengaturan nama keluarga/bani, deskripsi sejarah singkat, mode privasi (`Publik` / `Privat`), kustomisasi label generasi, serta unggah & hapus **logo/lambang keluarga** (khusus **Admin**).
+- **Mode Siang & Mode Malam (*Light / Dark Mode*):** Ikon pengalih tema di bilah navigasi atas yang langsung mengubah seluruh halaman & kanvas pohon keluarga serta tersimpan di preferensi browser.
+
+### 9. 🔐 Autentikasi Berbasis Peran, Pemisahan Keluarga, & Dashboard Admin
+- **Login Admin (Kata Sandi + Email Opsional) & Akun Keluarga:** Ikon login di sebelah kiri tombol *Sinkronkan* mendukung aktivasi Admin pertama (`claim_initial_admin`), login Admin, serta login **Kepala Keluarga** & **Anggota**.
+- **Dashboard Admin Eksklusif:** Kelola seluruh pohon keluarga terpisah (`family_id`), berpindah antar-pohon keluarga, menetapkan/mengganti **Kepala Keluarga**, serta membuat atau mengatur akun **Kepala Keluarga** dan **Anggota**.
+- **Penegakan Hak Akses di UI & Database (RLS):**
+  - **Admin:** Akses penuh seluruh keluarga, anggota, relasi, generasi, pengaturan silsilah, dan keamanan database.
+  - **Kepala Keluarga:** Hanya dapat melihat & mengelola data anggota, relasi, struktur generasi, galeri, dan timeline milik keluarganya sendiri (`family_id`).
+  - **Anggota / Mode Lihat:** Akses baca penuh terhadap pohon keluarganya sendiri tanpa tombol atau izin edit/hapus.
 
 ---
 
@@ -155,16 +164,20 @@ Seluruh skema database tersedia dalam **satu skrip SQL terpadu dan idempoten** p
 ### Tabel Utama (`public`)
 | Tabel | Fungsi |
 | :--- | :--- |
-| `family_members` | Data identitas lengkap anggota keluarga, biografi, foto, & generasi kustom |
-| `family_relationships` | Relasi terarah (`father`, `mother`, `parent`, `sibling`, `adoptive_parent`, `guardian`, dll.) |
-| `family_marriages` | Data pernikahan, tanggal nikah/cerai, & status hubungan pasangan |
-| `family_events` | Catatan peristiwa sejarah pada timeline keluarga |
+| `families` | Master pohon keluarga terpisah (`family_id`), logo, akses publik/privat, & Kepala Keluarga |
+| `family_generations` | Definisi struktur tingkat generasi per keluarga (`family_id`, `generation_number`, `label`) |
+| `family_members` | Data identitas lengkap anggota keluarga per `family_id` |
+| `family_relationships` | Relasi terarah dalam keluarga yang sama (`father`, `mother`, `parent`, `sibling`, `guardian`, dll.) |
+| `family_marriages` | Data pernikahan & status hubungan pasangan dalam keluarga yang sama |
+| `family_events` | Catatan peristiwa sejarah pada timeline keluarga per `family_id` |
 | `family_event_members` | Relasi *many-to-many* antara peristiwa dan anggota keluarga |
-| `family_gallery` | Metadata foto kenangan keluarga |
+| `family_gallery` | Metadata foto kenangan keluarga per `family_id` |
 | `family_gallery_members` | Penandaan anggota yang tampil pada foto galeri |
-| `family_documents` | Metadata arsip dokumen keluarga |
+| `family_documents` | Metadata arsip dokumen keluarga per `family_id` |
 | `family_settings` | Identitas keluarga besar, URL logo, mode akses, & label generasi kustom |
 | `family_activity_logs` | Log riwayat aktivitas perubahan data (`create`, `update`, `delete`) |
+| `app_users` | Akun **Admin**, **Kepala Keluarga**, & **Anggota** dengan hash kata sandi `bcrypt` *(terkunci via RLS)* |
+| `app_sessions` | Sesi autentikasi sementara berbasis token header `x-silsilah-token` *(terkunci via RLS)* |
 
 ### Trigger, Publikasi Realtime, & Bucket Storage
 - **Trigger Keamanan (`SECURITY DEFINER`):** `set_updated_at()` dan `prevent_relationship_cycle()` (mencegah siklus keturunan melingkar di level database).
@@ -235,8 +248,8 @@ Proyek ini telah dilengkapi konfigurasi siap produksi untuk **Vercel**:
 ## 🔒 Catatan Keamanan
 
 - **Validasi URL Media:** Seluruh URL foto, galeri, dan logo divalidasi melalui `isSafeHttpUrl()` agar hanya menerima protokol `http://` atau `https://`.
-- **Upload Storage Aman:** Tipe MIME dan ukuran berkas diperiksa sebelum unggah; format `image/svg+xml` tidak diizinkan untuk mencegah risiko *stored XSS*.
-- **Mode Akses RLS:** Secara default aplikasi mengaktifkan **Mode Publik** (`TO anon, authenticated`) agar sesuai dengan kebutuhan manajemen keluarga tanpa layar login. Jika aplikasi dibuka untuk publik luas di internet, disarankan beralih ke **Mode Privat** dengan membatasi kebijakan `anon` dan menyalurkan mutasi melalui *Supabase Edge Functions* atau backend privat.
+- **Upload Storage Aman:** Tipe MIME dan ukuran berkas diperiksa sebelum unggah (`image/svg+xml` ditolak), dan penulisan ke bucket Storage dibatasi oleh RLS sesuai prefiks `family_id/`.
+- **Autentikasi & RLS Ketat:** Kata sandi di-hash menggunakan `pgcrypto` (`bf`) di PostgreSQL tanpa *hardcoded credentials*, token sesi hanya disimpan di memori JavaScript (`x-silsilah-token`), serta seluruh query & mutasi tabel diverifikasi langsung oleh fungsi RLS `is_app_admin()`, `can_read_family()`, dan `can_write_family()`.
 
 ---
 
