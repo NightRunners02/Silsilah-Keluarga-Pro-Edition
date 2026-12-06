@@ -104,22 +104,54 @@ export function resolveMemberMaritalStatus(
 export function MaritalStatusBadge({
   status,
   compact = false,
+  onDarkSurface = false,
   className = '',
 }: {
   status: ExtendedMaritalStatus;
   compact?: boolean;
+  onDarkSurface?: boolean;
   className?: string;
 }) {
   const meta = getMaritalVisualMeta(status);
   const Icon = meta.Icon;
   const text = compact ? meta.shortLabel : marriageStatusLabel(status);
+  const darkSurfaceStyle =
+    status === 'married'
+      ? 'border-[#F49AA9]/40 bg-black/50 text-[#FFD4DC]'
+      : status === 'recorded_partner'
+      ? 'border-[#E5BE96]/40 bg-black/50 text-[#F7DCBF]'
+      : status === 'divorced'
+      ? 'border-[#F5C58A]/40 bg-black/50 text-[#FDE0BA]'
+      : status === 'widowed'
+      ? 'border-[#BAC4D4]/35 bg-black/50 text-[#DCE3EF]'
+      : status === 'separated'
+      ? 'border-[#EBB39A]/40 bg-black/50 text-[#FAD6C5]'
+      : 'border-white/25 bg-black/45 text-[#E3ECE7]';
+
+  const darkIconStyle =
+    status === 'married'
+      ? 'text-[#FF9EB0]'
+      : status === 'recorded_partner'
+      ? 'text-[#F0C89E]'
+      : status === 'divorced'
+      ? 'text-[#FFCA85]'
+      : status === 'widowed'
+      ? 'text-[#C6D0E0]'
+      : status === 'separated'
+      ? 'text-[#F4B99E]'
+      : 'text-[#C4D4CB]';
+
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-md border font-medium leading-none ${
+      className={`inline-flex items-center gap-1 rounded-md border font-medium leading-none backdrop-blur-2xs ${
         compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-1 text-[11px]'
-      } ${meta.badgeClass} ${className}`}
+      } ${onDarkSurface ? darkSurfaceStyle : meta.badgeClass} ${className}`}
     >
-      <Icon className={`${compact ? 'h-2.5 w-2.5' : 'h-3 w-3'} shrink-0 ${meta.iconClass}`} />
+      <Icon
+        className={`${compact ? 'h-2.5 w-2.5' : 'h-3 w-3'} shrink-0 ${
+          onDarkSurface ? darkIconStyle : meta.iconClass
+        }`}
+      />
       <span className="truncate">{text}</span>
     </span>
   );
@@ -128,18 +160,28 @@ export function MaritalStatusBadge({
 export function LifeStatusBadge({
   isAlive,
   compact = false,
+  onDarkSurface = false,
   className = '',
 }: {
   isAlive: boolean;
   compact?: boolean;
+  onDarkSurface?: boolean;
   className?: string;
 }) {
   const Icon = isAlive ? CheckCircle2 : Flower2;
   const label = isAlive ? (compact ? 'Hidup' : 'Masih Hidup') : compact ? 'Wafat' : 'Telah Meninggal';
-  const style = isAlive
+  const style = onDarkSurface
+    ? isAlive
+      ? 'border-[#7AC49A]/45 bg-black/50 text-[#CBF4DC] backdrop-blur-2xs'
+      : 'border-white/25 bg-black/50 text-[#E4E1DA] backdrop-blur-2xs'
+    : isAlive
     ? 'border-[#C8DFD1] bg-[#EFF7F2] text-[#1B5136] dark:border-[#2B4E3C] dark:bg-[#172B21] dark:text-[#96DAB5]'
     : 'border-[#D9D4CA] bg-[#F3F0EA] text-[#57544D] dark:border-[#3D3C38] dark:bg-[#222220] dark:text-[#C5C1B8]';
-  const iconStyle = isAlive
+  const iconStyle = onDarkSurface
+    ? isAlive
+      ? 'text-[#7BE0A8]'
+      : 'text-[#D3CFC6]'
+    : isAlive
     ? 'text-[#1E6B45] dark:text-[#7AC49A]'
     : 'text-[#736E64] dark:text-[#ADA89D]';
 

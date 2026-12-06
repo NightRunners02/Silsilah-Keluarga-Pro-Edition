@@ -61,6 +61,8 @@ export default function App() {
     notify,
     dismissToast,
     refreshData,
+    upsertMemberInState,
+    updateSettingsInState,
   } = useFamilyData(activeFamilyId);
 
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
@@ -71,6 +73,7 @@ export default function App() {
   // Modals
   const [formModalOpen, setFormModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<FamilyMember | null>(null);
+  const [returnDetailAfterEditId, setReturnDetailAfterEditId] = useState<string | null>(null);
   const [presetRelation, setPresetRelation] = useState<PresetRelationContext | null>(null);
   const [detailMemberId, setDetailMemberId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MemberKinship | null>(null);
@@ -97,17 +100,19 @@ export default function App() {
       return;
     }
     setEditingMember(null);
+    setReturnDetailAfterEditId(null);
     setPresetRelation(preset);
     setFormModalOpen(true);
   };
 
-  const openEditMember = (member: FamilyMember) => {
+  const openEditMember = (member: FamilyMember, returnToDetail = false) => {
     if (!canEditFamily) {
       notify('error', 'Anda tidak memiliki izin mengubah data anggota.');
       return;
     }
     setPresetRelation(null);
     setEditingMember(member);
+    setReturnDetailAfterEditId(returnToDetail ? member.id : null);
     setFormModalOpen(true);
   };
 
@@ -202,6 +207,7 @@ export default function App() {
       theme={theme}
       onToggleTheme={toggleTheme}
       onOpenLogin={() => setLoginModalOpen(true)}
+      onOpenOwnProfile={(memberId) => setDetailMemberId(memberId)}
       onLogout={handleLogout}
       onSwitchFamily={handleSwitchFamily}
       totalMembers={members.length}
@@ -260,6 +266,7 @@ export default function App() {
             <FamilyTreePage
               familyId={activeFamilyId}
               canEdit={canEditFamily}
+              currentUserMemberId={session?.member_id || null}
               theme={theme}
               members={members}
               marriages={marriages}
@@ -273,7 +280,13 @@ export default function App() {
                 openAddMember({ relationRole: role, targetMember: target })
               }
               onAddFirstMember={() => openAddMember(null)}
-              onDataChanged={() => refreshData(true, true)}
+              onMemberUpdated={(updatedMember) => {
+                upsertMemberInState(updatedMember);
+                if (updatedMember.id === activeHeadMemberId) {
+                  void reloadFamilies();
+                }
+                void refreshData(true, true);
+              }}
               onNotify={notify}
             />
           )}
@@ -354,6 +367,7 @@ export default function App() {
               familyId={activeFamilyId}
               canManageSettings={canManageSettings}
               settings={settings}
+              onSettingsUpdated={updateSettingsInState}
               onDataChanged={async () => {
                 await reloadFamilies();
                 await refreshData(true, true);
@@ -399,8 +413,22 @@ export default function App() {
         presetRelation={presetRelation}
         allMembers={members}
         graph={kinshipGraph}
-        onClose={() => setFormModalOpen(false)}
-        onSaved={() => refreshData(true, true)}
+        onClose={() => {
+          setFormModalOpen(false);
+          setEditingMember(null);
+          setReturnDetailAfterEditId(null);
+        }}
+        onSaved={(savedMember) => {
+          upsertMemberInState(savedMember);
+          if (returnDetailAfterEditId === savedMember.id) {
+            setDetailMemberId(savedMember.id);
+          }
+          setReturnDetailAfterEditId(null);
+          if (savedMember.id === activeHeadMemberId) {
+            void reloadFamilies();
+          }
+          void refreshData(true, true);
+        }}
         onNotify={notify}
       />
 
@@ -409,6 +437,7 @@ export default function App() {
         familyId={activeFamilyId}
         familyName={activeFamilyName}
         headMemberId={activeHeadMemberId}
+        currentUserMemberId={session?.member_id || null}
         canEdit={canEditFamily}
         kinship={detailKinship}
         gallery={gallery}
@@ -419,10 +448,16 @@ export default function App() {
         onSelectMember={(id) => setDetailMemberId(id)}
         onEdit={(m) => {
           setDetailMemberId(null);
-          openEditMember(m);
+          openEditMember(m, true);
         }}
         onDelete={handleRequestDeleteMember}
         onFocusOnTree={handleFocusOnTree}
+        onMemberUpdated={(updatedMember) => {
+          upsertMemberInState(updatedMember);
+          if (updatedMember.id === activeHeadMemberId) {
+            void reloadFamilies();
+          }
+        }}
         onDataChanged={() => refreshData(true, true)}
         onNotify={notify}
       />

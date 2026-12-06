@@ -1,17 +1,23 @@
 import {
   ArrowDownRight,
   ArrowUpRight,
+  Camera,
+  CheckCircle2,
   Crosshair,
   Edit3,
   ExternalLink,
   Heart,
   Loader2,
   Plus,
+  ShieldCheck,
+  Trash2,
   UserPlus,
   X,
 } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { updateOwnMemberPhoto } from '../../services/authService';
 import { updateFamilyMember } from '../../services/familyService';
+import { uploadFileToSupabase } from '../../services/storageService';
 import type { FamilyMember, Gender, MemberKinship } from '../../types/family';
 import {
   calculateAge,
@@ -20,6 +26,15 @@ import {
   getInitials,
   isSafeHttpUrl,
 } from '../../utils/formatters';
+import {
+  buildMemberDiffPatch,
+  buildSelectOptionsWithStored,
+  EDUCATION_OPTIONS,
+  normalizeDateInputValue,
+  RELIGION_OPTIONS,
+  validateMemberDraft,
+  type MemberUpdatePatch,
+} from '../../utils/memberOptions';
 import {
   FamilyHeadBadge,
   LifeStatusBadge,
@@ -31,6 +46,7 @@ import {
 interface MemberInfoDrawerProps {
   familyId: string | null;
   canEdit: boolean;
+  currentUserMemberId?: string | null;
   headMemberId?: string | null;
   kinship: MemberKinship | null;
   onClose: () => void;
@@ -43,13 +59,14 @@ interface MemberInfoDrawerProps {
     role: 'child' | 'father' | 'mother' | 'spouse',
     target: FamilyMember
   ) => void;
-  onMemberUpdated: () => void;
+  onMemberUpdated: (updated: FamilyMember) => void;
   onNotify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
 export function MemberInfoDrawer({
   familyId,
   canEdit,
+  currentUserMemberId = null,
   headMemberId = null,
   kinship,
   onClose,
@@ -64,6 +81,12 @@ export function MemberInfoDrawer({
 }: MemberInfoDrawerProps) {
   const [inlineEditing, setInlineEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [inlineError, setInlineError] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    patch: MemberUpdatePatch;
+    changedLabels: string[];
+  } | null>(null);
 
   const [fullName, setFullName] = useState('');
   const [nickname, setNickname] = useState('');
@@ -81,20 +104,16 @@ export function MemberInfoDrawer({
   const [lifeStory, setLifeStory] = useState('');
   const [notes, setNotes] = useState('');
 
-  useEffect(() => {
-    if (!kinship) {
-      setInlineEditing(false);
-      return;
-    }
-    const m = kinship.member;
-    setInlineEditing(false);
-    setFullName(m.full_name);
+  const lastMemberIdRef = useRef<string | null>(null);
+
+  const syncFieldsFromMember = (m: FamilyMember) => {
+    setFullName(m.full_name || '');
     setNickname(m.nickname || '');
-    setGender(m.gender);
+    setGender(m.gender || 'male');
     setBirthPlace(m.birth_place || '');
-    setBirthDate(m.birth_date || '');
+    setBirthDate(normalizeDateInputValue(m.birth_date));
     setIsAlive(m.is_alive);
-    setDeathDate(m.death_date || '');
+    setDeathDate(normalizeDateInputValue(m.death_date));
     setDeathPlace(m.death_place || '');
     setOccupation(m.occupation || '');
     setEducation(m.education || '');
@@ -103,47 +122,173 @@ export function MemberInfoDrawer({
     setBiography(m.biography || '');
     setLifeStory(m.life_story || '');
     setNotes(m.notes || '');
-  }, [kinship]);
+  };
+
+  useEffect(() => {
+    if (!kinship) {
+      lastMemberIdRef.current = null;
+      setInlineEditing(false);
+      setInlineError(null);
+      setPendingConfirm(null);
+      return;
+    }
+
+    const m = kinship.member;
+    const switchedMember = lastMemberIdRef.current !== m.id;
+    lastMemberIdRef.current = m.id;
+
+    if (switchedMember) {
+      setInlineEditing(false);
+      setInlineError(null);
+      setPendingConfirm(null);
+      syncFieldsFromMember(m);
+    } else if (!inlineEditing) {
+      // Only refresh local view state from realtime updates when user is NOT actively editing
+      syncFieldsFromMember(m);
+    }
+  }, [kinship, inlineEditing]);
+
+  const educationOptions = useMemo(
+    () => buildSelectOptionsWithStored(EDUCATION_OPTIONS, kinship?.member.education || education),
+    [kinship?.member.education, education]
+  );
+
+  const religionOptions = useMemo(
+    () => buildSelectOptionsWithStored(RELIGION_OPTIONS, kinship?.member.religion || religion),
+    [kinship?.member.religion, religion]
+  );
 
   if (!kinship) return null;
 
   const { member } = kinship;
   const age = calculateAge(member.birth_date, member.death_date, member.is_alive);
+  const isOwnProfile = Boolean(currentUserMemberId && member.id === currentUserMemberId);
+  const canChangePhoto = canEdit || isOwnProfile;
+
+  const handlePhotoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
+    if (!file || !familyId || !canChangePhoto) return;
+
+    setUploadingPhoto(true);
+    try {
+      const { url } = await uploadFileToSupabase(
+        'family-photos',
+        file,
+        `avatars/${member.id}`,
+        familyId
+      );
+      const updated = canEdit
+        ? await updateFamilyMember(member.id, familyId, { photo_url: url })
+        : await updateOwnMemberPhoto(url);
+      onMemberUpdated(updated);
+      onNotify('success', 'Foto profil diperbarui dan otomatis menjadi latar kartu Family Tree.');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal memperbarui foto profil.');
+    } finally {
+      inputEl.value = '';
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handleRemovePhoto = async () => {
+    if (!familyId || !canChangePhoto || !member.photo_url) return;
+    setUploadingPhoto(true);
+    try {
+      const updated = canEdit
+        ? await updateFamilyMember(member.id, familyId, { photo_url: null })
+        : await updateOwnMemberPhoto(null);
+      onMemberUpdated(updated);
+      onNotify('success', 'Foto profil dihapus; kartu kembali menggunakan gradien bawaan.');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menghapus foto profil.');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
 
   const handleSaveInline = async (e: FormEvent) => {
     e.preventDefault();
     if (!canEdit || !familyId) return;
-    if (!fullName.trim()) {
-      onNotify('error', 'Nama lengkap tidak boleh kosong.');
+    setInlineError(null);
+
+    const draft = {
+      full_name: fullName,
+      nickname,
+      gender,
+      birth_place: birthPlace,
+      birth_date: birthDate,
+      is_alive: isAlive,
+      death_date: deathDate,
+      death_place: deathPlace,
+      occupation,
+      education,
+      religion,
+      address,
+      biography,
+      life_story: lifeStory,
+      notes,
+      phone: member.phone || '',
+      email: member.email || '',
+      achievements: member.achievements || '',
+      photo_url: member.photo_url || '',
+      custom_generation: member.custom_generation ? String(member.custom_generation) : '',
+    };
+
+    const validationError = validateMemberDraft(draft);
+    if (validationError) {
+      setInlineError(validationError);
+      setPendingConfirm(null);
       return;
     }
+
+    const { patch, changedLabels } = buildMemberDiffPatch(member, {
+      full_name: fullName,
+      nickname,
+      gender,
+      birth_place: birthPlace,
+      birth_date: birthDate,
+      is_alive: isAlive,
+      death_date: deathDate,
+      death_place: deathPlace,
+      occupation,
+      education,
+      religion,
+      address,
+      biography,
+      life_story: lifeStory,
+      notes,
+    });
+
+    if (changedLabels.length === 0) {
+      setInlineEditing(false);
+      onNotify('info', 'Tidak ada perubahan data yang perlu disimpan.');
+      return;
+    }
+
+    if (!pendingConfirm) {
+      setPendingConfirm({ patch, changedLabels });
+      return;
+    }
+
     setSaving(true);
     try {
-      await updateFamilyMember(member.id, familyId, {
-        full_name: fullName.trim(),
-        nickname: nickname.trim() || null,
-        gender,
-        birth_place: birthPlace.trim() || null,
-        birth_date: birthDate || null,
-        is_alive: isAlive,
-        death_date: isAlive ? null : deathDate || null,
-        death_place: isAlive ? null : deathPlace.trim() || null,
-        occupation: occupation.trim() || null,
-        education: education.trim() || null,
-        religion: religion.trim() || null,
-        address: address.trim() || null,
-        biography: biography.trim() || null,
-        life_story: lifeStory.trim() || null,
-        notes: notes.trim() || null,
-      });
+      const updated = await updateFamilyMember(member.id, familyId, pendingConfirm.patch);
       setInlineEditing(false);
-      onMemberUpdated();
-      onNotify('success', `Data ${fullName.trim()} langsung diperbarui.`);
+      setPendingConfirm(null);
+      onMemberUpdated(updated);
+      onNotify('success', `Data ${updated.full_name} langsung diperbarui.`);
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Gagal memperbarui anggota.');
+      const msg = err instanceof Error ? err.message : 'Gagal memperbarui anggota.';
+      setInlineError(msg);
+      onNotify('error', msg);
     } finally {
       setSaving(false);
     }
+  };
+
+  const clearConfirm = () => {
+    if (pendingConfirm) setPendingConfirm(null);
   };
 
   const renderRelativeButton = (rel: FamilyMember, sublabel?: string) => (
@@ -208,6 +353,36 @@ export function MemberInfoDrawer({
                 <LifeStatusBadge isAlive={member.is_alive} compact />
                 <MaritalStatusBadge status={resolveMemberMaritalStatus(kinship.spouses)} compact />
               </div>
+              {canChangePhoto && (
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[#D4CCC0] bg-white px-2 py-1 text-[11px] font-medium text-[#1B3B2B] hover:bg-[#F3EFE6] dark:border-[#324A3C] dark:bg-[#141F19] dark:text-[#9EDBBA]">
+                    {uploadingPhoto ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Camera className="h-3 w-3" />
+                    )}
+                    <span>{uploadingPhoto ? 'Mengunggah...' : 'Ganti Foto'}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      onChange={handlePhotoUpload}
+                      disabled={uploadingPhoto}
+                      className="hidden"
+                    />
+                  </label>
+                  {isSafeHttpUrl(member.photo_url) && (
+                    <button
+                      type="button"
+                      onClick={handleRemovePhoto}
+                      disabled={uploadingPhoto}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-[#9A342B] hover:bg-red-50 disabled:opacity-50 dark:text-red-400 dark:hover:bg-red-950/30"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>Hapus Foto</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -233,7 +408,19 @@ export function MemberInfoDrawer({
           {canEdit && (
             <button
               type="button"
-              onClick={() => setInlineEditing((v) => !v)}
+              onClick={() => {
+                if (inlineEditing) {
+                  setInlineEditing(false);
+                  setInlineError(null);
+                  setPendingConfirm(null);
+                  syncFieldsFromMember(member);
+                } else {
+                  syncFieldsFromMember(member);
+                  setInlineError(null);
+                  setPendingConfirm(null);
+                  setInlineEditing(true);
+                }
+              }}
               className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium ${
                 inlineEditing
                   ? 'bg-[#7A5C43] text-white'
@@ -282,15 +469,25 @@ export function MemberInfoDrawer({
           {inlineEditing && canEdit ? (
             <form onSubmit={handleSaveInline} className="space-y-3.5">
               <p className="text-xs font-semibold text-[#7A5C43] dark:text-[#D1AA89]">
-                Edit Langsung di Family Tree
+                Edit Langsung di Family Tree (Kolom lain tetap aman)
               </p>
+
+              {inlineError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-200">
+                  {inlineError}
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-medium text-[#34423A] dark:text-[#D5E1DA]">Nama Lengkap *</label>
                 <input
                   type="text"
                   required
                   value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
+                  onChange={(e) => {
+                    setFullName(e.target.value);
+                    clearConfirm();
+                  }}
                   className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-1.5 text-sm focus:border-[#1B3B2B] focus:outline-none dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
                 />
               </div>
@@ -300,7 +497,10 @@ export function MemberInfoDrawer({
                   <input
                     type="text"
                     value={nickname}
-                    onChange={(e) => setNickname(e.target.value)}
+                    onChange={(e) => {
+                      setNickname(e.target.value);
+                      clearConfirm();
+                    }}
                     className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-1.5 text-sm dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
                   />
                 </div>
@@ -308,7 +508,10 @@ export function MemberInfoDrawer({
                   <label className="block text-xs font-medium text-[#34423A] dark:text-[#D5E1DA]">Jenis Kelamin</label>
                   <select
                     value={gender}
-                    onChange={(e) => setGender(e.target.value as Gender)}
+                    onChange={(e) => {
+                      setGender(e.target.value as Gender);
+                      clearConfirm();
+                    }}
                     className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-1.5 text-sm dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
                   >
                     <option value="male">Laki-laki</option>
@@ -323,7 +526,10 @@ export function MemberInfoDrawer({
                   <input
                     type="text"
                     value={birthPlace}
-                    onChange={(e) => setBirthPlace(e.target.value)}
+                    onChange={(e) => {
+                      setBirthPlace(e.target.value);
+                      clearConfirm();
+                    }}
                     className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-1.5 text-sm dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
                   />
                 </div>
@@ -332,7 +538,10 @@ export function MemberInfoDrawer({
                   <input
                     type="date"
                     value={birthDate}
-                    onChange={(e) => setBirthDate(e.target.value)}
+                    onChange={(e) => {
+                      setBirthDate(e.target.value);
+                      clearConfirm();
+                    }}
                     className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-1.5 text-sm tabular-nums dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
                   />
                 </div>
@@ -341,7 +550,10 @@ export function MemberInfoDrawer({
                 <label className="block text-xs font-medium text-[#34423A] dark:text-[#D5E1DA]">Status Kehidupan</label>
                 <select
                   value={isAlive ? 'alive' : 'deceased'}
-                  onChange={(e) => setIsAlive(e.target.value === 'alive')}
+                  onChange={(e) => {
+                    setIsAlive(e.target.value === 'alive');
+                    clearConfirm();
+                  }}
                   className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-1.5 text-sm dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
                 >
                   <option value="alive">Masih Hidup</option>
@@ -355,7 +567,10 @@ export function MemberInfoDrawer({
                     <input
                       type="date"
                       value={deathDate}
-                      onChange={(e) => setDeathDate(e.target.value)}
+                      onChange={(e) => {
+                        setDeathDate(e.target.value);
+                        clearConfirm();
+                      }}
                       className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-1.5 text-sm tabular-nums dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
                     />
                   </div>
@@ -364,7 +579,10 @@ export function MemberInfoDrawer({
                     <input
                       type="text"
                       value={deathPlace}
-                      onChange={(e) => setDeathPlace(e.target.value)}
+                      onChange={(e) => {
+                        setDeathPlace(e.target.value);
+                        clearConfirm();
+                      }}
                       className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-1.5 text-sm dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
                     />
                   </div>
@@ -376,36 +594,60 @@ export function MemberInfoDrawer({
                   <input
                     type="text"
                     value={occupation}
-                    onChange={(e) => setOccupation(e.target.value)}
+                    onChange={(e) => {
+                      setOccupation(e.target.value);
+                      clearConfirm();
+                    }}
                     className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-1.5 text-sm dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[#34423A] dark:text-[#D5E1DA]">Pendidikan</label>
-                  <input
-                    type="text"
+                  <select
                     value={education}
-                    onChange={(e) => setEducation(e.target.value)}
+                    onChange={(e) => {
+                      setEducation(e.target.value);
+                      clearConfirm();
+                    }}
                     className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-1.5 text-sm dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
-                  />
+                  >
+                    <option value="">— Pilih Pendidikan —</option>
+                    {educationOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-[#34423A] dark:text-[#D5E1DA]">Agama</label>
-                  <input
-                    type="text"
+                  <select
                     value={religion}
-                    onChange={(e) => setReligion(e.target.value)}
+                    onChange={(e) => {
+                      setReligion(e.target.value);
+                      clearConfirm();
+                    }}
                     className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-1.5 text-sm dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
-                  />
+                  >
+                    <option value="">— Pilih Agama —</option>
+                    {religionOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[#34423A] dark:text-[#D5E1DA]">Domisili</label>
                   <input
                     type="text"
                     value={address}
-                    onChange={(e) => setAddress(e.target.value)}
+                    onChange={(e) => {
+                      setAddress(e.target.value);
+                      clearConfirm();
+                    }}
                     className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-1.5 text-sm dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
                   />
                 </div>
@@ -415,7 +657,10 @@ export function MemberInfoDrawer({
                 <textarea
                   rows={2}
                   value={biography}
-                  onChange={(e) => setBiography(e.target.value)}
+                  onChange={(e) => {
+                    setBiography(e.target.value);
+                    clearConfirm();
+                  }}
                   className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-1.5 text-sm dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
                 />
               </div>
@@ -424,7 +669,10 @@ export function MemberInfoDrawer({
                 <textarea
                   rows={2}
                   value={lifeStory}
-                  onChange={(e) => setLifeStory(e.target.value)}
+                  onChange={(e) => {
+                    setLifeStory(e.target.value);
+                    clearConfirm();
+                  }}
                   className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-1.5 text-sm dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
                 />
               </div>
@@ -433,26 +681,70 @@ export function MemberInfoDrawer({
                 <textarea
                   rows={2}
                   value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
+                  onChange={(e) => {
+                    setNotes(e.target.value);
+                    clearConfirm();
+                  }}
                   className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-1.5 text-sm dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
                 />
               </div>
+
+              {pendingConfirm && (
+                <div className="rounded-lg border border-[#C7D7CD] bg-[#EFF6F1] p-3 text-[11px] dark:border-[#325240] dark:bg-[#192B21]">
+                  <p className="flex items-center gap-1.5 font-semibold text-[#1B3B2B] dark:text-[#ECF1EE]">
+                    <ShieldCheck className="h-3.5 w-3.5 text-[#1B3B2B] dark:text-[#7AC49A]" />
+                    <span>Konfirmasi Simpan ({pendingConfirm.changedLabels.length} kolom)</span>
+                  </p>
+                  <p className="mt-1 text-[#3A4F42] dark:text-[#B9CBC0]">
+                    Diperbarui: <strong>{pendingConfirm.changedLabels.join(', ')}</strong>. Data lain tidak berubah.
+                  </p>
+                </div>
+              )}
+
               <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setInlineEditing(false)}
-                  className="rounded-lg border border-[#DCD5C9] px-3.5 py-2 text-xs font-medium text-[#34423A] dark:border-[#2F4237] dark:text-[#D5E1DA]"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B3B2B] px-4 py-2 text-xs font-medium text-white hover:bg-[#132B1F] disabled:opacity-50 dark:bg-[#2E5D46]"
-                >
-                  {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  <span>Simpan Perubahan</span>
-                </button>
+                {pendingConfirm ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setPendingConfirm(null)}
+                      disabled={saving}
+                      className="rounded-lg border border-[#DCD5C9] px-3.5 py-2 text-xs font-medium text-[#34423A] dark:border-[#2F4237] dark:text-[#D5E1DA]"
+                    >
+                      Periksa Lagi
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={saving}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B3B2B] px-4 py-2 text-xs font-medium text-white hover:bg-[#132B1F] disabled:opacity-50 dark:bg-[#2E5D46]"
+                    >
+                      {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                      <span>Konfirmasi & Simpan</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInlineEditing(false);
+                        setInlineError(null);
+                        setPendingConfirm(null);
+                        syncFieldsFromMember(member);
+                      }}
+                      className="rounded-lg border border-[#DCD5C9] px-3.5 py-2 text-xs font-medium text-[#34423A] dark:border-[#2F4237] dark:text-[#D5E1DA]"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={saving}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B3B2B] px-4 py-2 text-xs font-medium text-white hover:bg-[#132B1F] disabled:opacity-50 dark:bg-[#2E5D46]"
+                    >
+                      {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      <span>Simpan Perubahan</span>
+                    </button>
+                  </>
+                )}
               </div>
             </form>
           ) : (

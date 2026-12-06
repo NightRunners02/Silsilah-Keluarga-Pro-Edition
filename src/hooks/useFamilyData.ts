@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { fetchAllFamilyData, type FullFamilyDataset } from '../services/familyService';
+import type { FamilyMember, FamilySettings } from '../types/family';
 import { buildKinshipGraph, type KinshipGraph } from '../utils/kinship';
 
 export interface ToastMessage {
@@ -170,6 +171,32 @@ export function useFamilyData(activeFamilyId: string | null) {
     };
   }, [activeFamilyId, refreshData, scheduleSilentRefresh]);
 
+  const upsertMemberInState = useCallback((savedMember: FamilyMember) => {
+    setData((prev) => {
+      const exists = prev.members.some((m) => m.id === savedMember.id);
+      const nextMembers = exists
+        ? prev.members.map((m) => (m.id === savedMember.id ? savedMember : m))
+        : [...prev.members, savedMember];
+      nextMembers.sort((a, b) => {
+        if (!a.birth_date && !b.birth_date) return a.full_name.localeCompare(b.full_name);
+        if (!a.birth_date) return 1;
+        if (!b.birth_date) return -1;
+        return a.birth_date.localeCompare(b.birth_date);
+      });
+      return {
+        ...prev,
+        members: nextMembers,
+      };
+    });
+  }, []);
+
+  const updateSettingsInState = useCallback((savedSettings: FamilySettings) => {
+    setData((prev) => ({
+      ...prev,
+      settings: savedSettings,
+    }));
+  }, []);
+
   const kinshipGraph: KinshipGraph = useMemo(
     () => buildKinshipGraph(data.members, data.relationships, data.marriages),
     [data.members, data.relationships, data.marriages]
@@ -184,5 +211,7 @@ export function useFamilyData(activeFamilyId: string | null) {
     notify,
     dismissToast,
     refreshData,
+    upsertMemberInState,
+    updateSettingsInState,
   };
 }

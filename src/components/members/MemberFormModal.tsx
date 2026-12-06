@@ -1,5 +1,5 @@
-import { Loader2, Upload, UserRound, X } from 'lucide-react';
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { CheckCircle2, Loader2, ShieldCheck, Upload, UserRound, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { createFamilyMember, updateFamilyMember } from '../../services/familyService';
 import {
   createFamilyMarriage,
@@ -7,8 +7,18 @@ import {
 } from '../../services/relationshipService';
 import { uploadFileToSupabase } from '../../services/storageService';
 import type { FamilyMember, Gender } from '../../types/family';
-import { isSafeHttpUrl } from '../../utils/formatters';
 import type { KinshipGraph } from '../../utils/kinship';
+import {
+  buildMemberDiffPatch,
+  buildSelectOptionsWithStored,
+  EDUCATION_OPTIONS,
+  normalizeDateInputValue,
+  RELIGION_OPTIONS,
+  validateMemberDraft,
+  type MemberFormDraft,
+  type MemberUpdatePatch,
+} from '../../utils/memberOptions';
+import { isSafeHttpUrl } from '../../utils/formatters';
 
 export interface PresetRelationContext {
   relationRole: 'child' | 'father' | 'mother' | 'spouse';
@@ -25,6 +35,11 @@ interface MemberFormModalProps {
   onClose: () => void;
   onSaved: (member: FamilyMember, isNew: boolean) => void;
   onNotify: (type: 'success' | 'error' | 'info', msg: string) => void;
+}
+
+interface PendingConfirmState {
+  patch: MemberUpdatePatch;
+  changedLabels: string[];
 }
 
 export function MemberFormModal({
@@ -66,19 +81,39 @@ export function MemberFormModal({
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmState | null>(null);
+
+  // Guard so background realtime syncs never overwrite active typing in an open form
+  const lastSessionKeyRef = useRef<string>('');
+  const baselineMemberRef = useRef<FamilyMember | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      lastSessionKeyRef.current = '';
+      baselineMemberRef.current = null;
+      setPendingConfirm(null);
+      return;
+    }
+
+    const sessionKey = `${editMember?.id || 'new'}:${presetRelation?.relationRole || ''}:${
+      presetRelation?.targetMember.id || ''
+    }`;
+    if (lastSessionKeyRef.current === sessionKey) {
+      return;
+    }
+    lastSessionKeyRef.current = sessionKey;
     setFormError(null);
+    setPendingConfirm(null);
 
     if (editMember) {
-      setFullName(editMember.full_name);
+      baselineMemberRef.current = editMember;
+      setFullName(editMember.full_name || '');
       setNickname(editMember.nickname || '');
-      setGender(editMember.gender);
+      setGender(editMember.gender || 'male');
       setBirthPlace(editMember.birth_place || '');
-      setBirthDate(editMember.birth_date || '');
+      setBirthDate(normalizeDateInputValue(editMember.birth_date));
       setIsAlive(editMember.is_alive);
-      setDeathDate(editMember.death_date || '');
+      setDeathDate(normalizeDateInputValue(editMember.death_date));
       setDeathPlace(editMember.death_place || '');
       setReligion(editMember.religion || '');
       setOccupation(editMember.occupation || '');
@@ -96,6 +131,7 @@ export function MemberFormModal({
       setMotherId('');
       setSpouseId('');
     } else {
+      baselineMemberRef.current = null;
       setFullName('');
       setNickname('');
       setGender(
@@ -147,15 +183,51 @@ export function MemberFormModal({
     }
   }, [open, editMember, presetRelation, graph]);
 
+  const educationOptions = useMemo(
+    () => buildSelectOptionsWithStored(EDUCATION_OPTIONS, baselineMemberRef.current?.education || education),
+    [education]
+  );
+
+  const religionOptions = useMemo(
+    () => buildSelectOptionsWithStored(RELIGION_OPTIONS, baselineMemberRef.current?.religion || religion),
+    [religion]
+  );
+
   if (!open) return null;
 
+  const currentDraft: MemberFormDraft = {
+    full_name: fullName,
+    nickname,
+    gender,
+    birth_place: birthPlace,
+    birth_date: birthDate,
+    is_alive: isAlive,
+    death_date: deathDate,
+    death_place: deathPlace,
+    religion,
+    occupation,
+    education,
+    address,
+    phone,
+    email,
+    biography,
+    life_story: lifeStory,
+    achievements,
+    notes,
+    photo_url: photoUrl,
+    custom_generation: customGeneration,
+  };
+
   const handlePhotoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
     if (!file || !familyId) return;
     setUploadingPhoto(true);
     setFormError(null);
+    setPendingConfirm(null);
     try {
-      const { url } = await uploadFileToSupabase('family-photos', file, 'avatars', familyId);
+      const photoFolder = editMember ? `avatars/${editMember.id}` : 'avatars';
+      const { url } = await uploadFileToSupabase('family-photos', file, photoFolder, familyId);
       setPhotoUrl(url);
       onNotify('success', 'Foto profil berhasil diunggah ke Supabase Storage.');
     } catch (err) {
@@ -163,7 +235,29 @@ export function MemberFormModal({
       setFormError(msg);
       onNotify('error', msg);
     } finally {
+      inputEl.value = '';
       setUploadingPhoto(false);
+    }
+  };
+
+  const executeUpdateMember = async (patch: MemberUpdatePatch) => {
+    const baseline = baselineMemberRef.current || editMember;
+    if (!baseline || !familyId) return;
+
+    setSaving(true);
+    setFormError(null);
+    try {
+      const updated = await updateFamilyMember(baseline.id, familyId, patch);
+      baselineMemberRef.current = updated;
+      onNotify('success', `Perubahan profil ${updated.full_name} berhasil disimpan.`);
+      onSaved(updated, false);
+      onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal memperbarui data anggota.';
+      setFormError(msg);
+      onNotify('error', msg);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -176,37 +270,45 @@ export function MemberFormModal({
       return;
     }
 
-    if (!fullName.trim()) {
-      setFormError('Nama lengkap wajib diisi.');
+    const validationError = validateMemberDraft(currentDraft);
+    if (validationError) {
+      setFormError(validationError);
+      setPendingConfirm(null);
       return;
     }
 
-    if (!isAlive && birthDate && deathDate && deathDate < birthDate) {
-      setFormError('Tanggal meninggal tidak boleh lebih awal dari tanggal lahir.');
-      return;
-    }
+    const baseline = baselineMemberRef.current || editMember;
 
-    if (photoUrl.trim() && !isSafeHttpUrl(photoUrl.trim())) {
-      setFormError('URL foto harus berupa tautan http:// atau https:// yang valid.');
-      return;
-    }
+    if (baseline) {
+      const { patch, changedLabels } = buildMemberDiffPatch(baseline, currentDraft);
+      if (changedLabels.length === 0) {
+        onNotify('info', 'Tidak ada perubahan kolom pada profil ini.');
+        onClose();
+        return;
+      }
 
-    const genNum = customGeneration.trim() ? Number(customGeneration) : null;
-    if (genNum !== null && (Number.isNaN(genNum) || genNum < 1 || genNum > 30)) {
-      setFormError('Nomor generasi harus antara 1 sampai 30.');
+      // First step: ask confirmation summarizing only the changed columns
+      if (!pendingConfirm) {
+        setPendingConfirm({ patch, changedLabels });
+        return;
+      }
+
+      // Confirmed step: update ONLY the changed fields
+      await executeUpdateMember(pendingConfirm.patch);
       return;
     }
 
     setSaving(true);
     try {
+      const genNum = customGeneration.trim() ? Number(customGeneration) : null;
       const payload = {
         full_name: fullName.trim(),
         nickname: nickname.trim() || null,
         gender,
         birth_place: birthPlace.trim() || null,
-        birth_date: birthDate || null,
+        birth_date: normalizeDateInputValue(birthDate) || null,
         is_alive: isAlive,
-        death_date: isAlive ? null : deathDate || null,
+        death_date: isAlive ? null : normalizeDateInputValue(deathDate) || null,
         death_place: isAlive ? null : deathPlace.trim() || null,
         religion: religion.trim() || null,
         occupation: occupation.trim() || null,
@@ -222,49 +324,42 @@ export function MemberFormModal({
         custom_generation: genNum,
       };
 
-      if (editMember) {
-        const updated = await updateFamilyMember(editMember.id, familyId, payload);
-        onNotify('success', `Data ${updated.full_name} berhasil diperbarui.`);
-        onSaved(updated, false);
-        onClose();
-      } else {
-        const created = await createFamilyMember(familyId, payload);
+      const created = await createFamilyMember(familyId, payload);
 
-        if (fatherId) {
-          await createFamilyRelationship(familyId, fatherId, created.id, 'father', null, graph);
-        }
-        if (motherId && motherId !== fatherId) {
-          await createFamilyRelationship(familyId, motherId, created.id, 'mother', null, graph);
-        }
-        if (spouseId) {
-          await createFamilyMarriage(
-            familyId,
-            {
-              person_one_id: spouseId,
-              person_two_id: created.id,
-              marriage_date: null,
-              divorce_date: null,
-              marriage_status: 'married',
-              notes: null,
-            },
-            graph
-          );
-        }
-        if (presetRelation?.relationRole === 'father' || presetRelation?.relationRole === 'mother') {
-          await createFamilyRelationship(
-            familyId,
-            created.id,
-            presetRelation.targetMember.id,
-            presetRelation.relationRole,
-            null,
-            graph
-          );
-        }
-
-        onNotify('success', `${created.full_name} berhasil ditambahkan ke silsilah keluarga.`);
-        onSaved(created, true);
-        onClose();
+      if (fatherId) {
+        await createFamilyRelationship(familyId, fatherId, created.id, 'father', null, graph);
       }
+      if (motherId && motherId !== fatherId) {
+        await createFamilyRelationship(familyId, motherId, created.id, 'mother', null, graph);
+      }
+      if (spouseId) {
+        await createFamilyMarriage(
+          familyId,
+          {
+            person_one_id: spouseId,
+            person_two_id: created.id,
+            marriage_date: null,
+            divorce_date: null,
+            marriage_status: 'married',
+            notes: null,
+          },
+          graph
+        );
+      }
+      if (presetRelation?.relationRole === 'father' || presetRelation?.relationRole === 'mother') {
+        await createFamilyRelationship(
+          familyId,
+          created.id,
+          presetRelation.targetMember.id,
+          presetRelation.relationRole,
+          null,
+          graph
+        );
+      }
+
+      onNotify('success', `${created.full_name} berhasil ditambahkan ke silsilah keluarga.`);
+      onSaved(created, true);
+      onClose();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal menyimpan data anggota.';
       setFormError(msg);
@@ -275,7 +370,7 @@ export function MemberFormModal({
   };
 
   const title = editMember
-    ? `Edit Data · ${editMember.full_name}`
+    ? `Edit Profil · ${editMember.full_name}`
     : presetRelation
     ? presetRelation.relationRole === 'child'
       ? `Tambah Anak untuk ${presetRelation.targetMember.full_name}`
@@ -287,6 +382,10 @@ export function MemberFormModal({
   const inputCls =
     'mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-2 text-sm text-[#1A241E] focus:border-[#1B3B2B] focus:outline-none dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]';
 
+  const clearConfirmOnChange = () => {
+    if (pendingConfirm) setPendingConfirm(null);
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#142019]/55 p-3 backdrop-blur-xs md:p-6">
       <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#E4DFD5] bg-white shadow-2xl dark:border-[#283B31] dark:bg-[#15201A]">
@@ -294,7 +393,9 @@ export function MemberFormModal({
           <div>
             <h2 className="font-serif text-xl font-semibold text-[#1B3B2B] dark:text-[#ECF1EE]">{title}</h2>
             <p className="mt-0.5 text-xs text-[#64726A] dark:text-[#9CB0A4]">
-              Lengkapi identitas, relasi keluarga, dan riwayat hidup anggota.
+              {editMember
+                ? 'Hanya kolom yang Anda ubah yang akan diperbarui di database; data lainnya tetap tersimpan aman.'
+                : 'Lengkapi identitas, relasi keluarga, dan riwayat hidup anggota.'}
             </p>
           </div>
           <button
@@ -337,12 +438,24 @@ export function MemberFormModal({
                 <span>{uploadingPhoto ? 'Mengunggah...' : 'Unggah Foto'}</span>
                 <input
                   type="file"
-                  accept="image/jpeg,image/png,image/webp"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
                   onChange={handlePhotoUpload}
                   disabled={uploadingPhoto}
                   className="hidden"
                 />
               </label>
+              {photoUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPhotoUrl('');
+                    clearConfirmOnChange();
+                  }}
+                  className="text-[11px] font-medium text-[#9A342B] hover:underline dark:text-red-400"
+                >
+                  Hapus Foto
+                </button>
+              )}
             </div>
 
             <div className="grid flex-1 grid-cols-1 gap-4 sm:grid-cols-2">
@@ -354,7 +467,10 @@ export function MemberFormModal({
                   type="text"
                   required
                   value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
+                  onChange={(e) => {
+                    setFullName(e.target.value);
+                    clearConfirmOnChange();
+                  }}
                   placeholder="Contoh: H. Ahmad Wijaya"
                   className={inputCls}
                 />
@@ -367,7 +483,10 @@ export function MemberFormModal({
                 <input
                   type="text"
                   value={nickname}
-                  onChange={(e) => setNickname(e.target.value)}
+                  onChange={(e) => {
+                    setNickname(e.target.value);
+                    clearConfirmOnChange();
+                  }}
                   placeholder="Contoh: Pak Ahmad"
                   className={inputCls}
                 />
@@ -379,7 +498,10 @@ export function MemberFormModal({
                 </label>
                 <select
                   value={gender}
-                  onChange={(e) => setGender(e.target.value as Gender)}
+                  onChange={(e) => {
+                    setGender(e.target.value as Gender);
+                    clearConfirmOnChange();
+                  }}
                   className={inputCls}
                 >
                   <option value="male">Laki-laki</option>
@@ -400,7 +522,10 @@ export function MemberFormModal({
                 <input
                   type="text"
                   value={birthPlace}
-                  onChange={(e) => setBirthPlace(e.target.value)}
+                  onChange={(e) => {
+                    setBirthPlace(e.target.value);
+                    clearConfirmOnChange();
+                  }}
                   placeholder="Kota / Kabupaten"
                   className={inputCls}
                 />
@@ -410,7 +535,10 @@ export function MemberFormModal({
                 <input
                   type="date"
                   value={birthDate}
-                  onChange={(e) => setBirthDate(e.target.value)}
+                  onChange={(e) => {
+                    setBirthDate(e.target.value);
+                    clearConfirmOnChange();
+                  }}
                   className={`${inputCls} tabular-nums`}
                 />
               </div>
@@ -420,7 +548,10 @@ export function MemberFormModal({
                 </label>
                 <select
                   value={isAlive ? 'alive' : 'deceased'}
-                  onChange={(e) => setIsAlive(e.target.value === 'alive')}
+                  onChange={(e) => {
+                    setIsAlive(e.target.value === 'alive');
+                    clearConfirmOnChange();
+                  }}
                   className={inputCls}
                 >
                   <option value="alive">Masih Hidup</option>
@@ -437,7 +568,10 @@ export function MemberFormModal({
                     <input
                       type="date"
                       value={deathDate}
-                      onChange={(e) => setDeathDate(e.target.value)}
+                      onChange={(e) => {
+                        setDeathDate(e.target.value);
+                        clearConfirmOnChange();
+                      }}
                       className={`${inputCls} tabular-nums`}
                     />
                   </div>
@@ -448,7 +582,10 @@ export function MemberFormModal({
                     <input
                       type="text"
                       value={deathPlace}
-                      onChange={(e) => setDeathPlace(e.target.value)}
+                      onChange={(e) => {
+                        setDeathPlace(e.target.value);
+                        clearConfirmOnChange();
+                      }}
                       placeholder="Kota / Lokasi pemakaman"
                       className={inputCls}
                     />
@@ -531,7 +668,10 @@ export function MemberFormModal({
                   min={1}
                   max={30}
                   value={customGeneration}
-                  onChange={(e) => setCustomGeneration(e.target.value)}
+                  onChange={(e) => {
+                    setCustomGeneration(e.target.value);
+                    clearConfirmOnChange();
+                  }}
                   placeholder="Otomatis dari relasi jika dikosongkan"
                   className={`${inputCls} tabular-nums`}
                 />
@@ -541,7 +681,7 @@ export function MemberFormModal({
 
           <div className="border-t border-[#ECE7DD] pt-5 dark:border-[#24362C]">
             <h3 className="text-xs font-semibold tracking-wide text-[#7A5C43] dark:text-[#D1AA89]">
-              Profesi, Kontak & Domisili
+              Profesi, Pendidikan, Agama & Domisili
             </h3>
             <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
@@ -549,29 +689,50 @@ export function MemberFormModal({
                 <input
                   type="text"
                   value={occupation}
-                  onChange={(e) => setOccupation(e.target.value)}
+                  onChange={(e) => {
+                    setOccupation(e.target.value);
+                    clearConfirmOnChange();
+                  }}
                   className={inputCls}
                 />
               </div>
               <div>
                 <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">Pendidikan</label>
-                <input
-                  type="text"
+                <select
                   value={education}
-                  onChange={(e) => setEducation(e.target.value)}
+                  onChange={(e) => {
+                    setEducation(e.target.value);
+                    clearConfirmOnChange();
+                  }}
                   className={inputCls}
-                />
+                >
+                  <option value="">— Pilih Pendidikan —</option>
+                  {educationOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div>
                 <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">
                   Agama (Opsional)
                 </label>
-                <input
-                  type="text"
+                <select
                   value={religion}
-                  onChange={(e) => setReligion(e.target.value)}
+                  onChange={(e) => {
+                    setReligion(e.target.value);
+                    clearConfirmOnChange();
+                  }}
                   className={inputCls}
-                />
+                >
+                  <option value="">— Pilih Agama —</option>
+                  {religionOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div className="sm:col-span-3">
                 <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">
@@ -580,7 +741,10 @@ export function MemberFormModal({
                 <input
                   type="text"
                   value={address}
-                  onChange={(e) => setAddress(e.target.value)}
+                  onChange={(e) => {
+                    setAddress(e.target.value);
+                    clearConfirmOnChange();
+                  }}
                   className={inputCls}
                 />
               </div>
@@ -591,7 +755,10 @@ export function MemberFormModal({
                 <input
                   type="text"
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
+                  onChange={(e) => {
+                    setPhone(e.target.value);
+                    clearConfirmOnChange();
+                  }}
                   className={`${inputCls} tabular-nums`}
                 />
               </div>
@@ -602,7 +769,10 @@ export function MemberFormModal({
                 <input
                   type="email"
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    clearConfirmOnChange();
+                  }}
                   className={inputCls}
                 />
               </div>
@@ -618,7 +788,10 @@ export function MemberFormModal({
               <textarea
                 rows={2}
                 value={biography}
-                onChange={(e) => setBiography(e.target.value)}
+                onChange={(e) => {
+                  setBiography(e.target.value);
+                  clearConfirmOnChange();
+                }}
                 className={inputCls}
               />
             </div>
@@ -627,7 +800,10 @@ export function MemberFormModal({
               <textarea
                 rows={3}
                 value={lifeStory}
-                onChange={(e) => setLifeStory(e.target.value)}
+                onChange={(e) => {
+                  setLifeStory(e.target.value);
+                  clearConfirmOnChange();
+                }}
                 className={inputCls}
               />
             </div>
@@ -639,7 +815,10 @@ export function MemberFormModal({
                 <textarea
                   rows={2}
                   value={achievements}
-                  onChange={(e) => setAchievements(e.target.value)}
+                  onChange={(e) => {
+                    setAchievements(e.target.value);
+                    clearConfirmOnChange();
+                  }}
                   className={inputCls}
                 />
               </div>
@@ -650,30 +829,76 @@ export function MemberFormModal({
                 <textarea
                   rows={2}
                   value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
+                  onChange={(e) => {
+                    setNotes(e.target.value);
+                    clearConfirmOnChange();
+                  }}
                   className={inputCls}
                 />
               </div>
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-2.5 border-t border-[#ECE7DD] pt-4 dark:border-[#24362C]">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={saving}
-              className="rounded-lg border border-[#D9D2C5] bg-white px-4 py-2 text-sm font-medium text-[#34423A] hover:bg-[#F8F6F1] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#D5E1DA]"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              disabled={saving || uploadingPhoto}
-              className="inline-flex items-center gap-2 rounded-lg bg-[#1B3B2B] px-5 py-2 text-sm font-medium text-white hover:bg-[#132B1F] disabled:opacity-50 dark:bg-[#2E5D46]"
-            >
-              {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-              <span>{editMember ? 'Simpan Perubahan' : 'Simpan Anggota'}</span>
-            </button>
+          {pendingConfirm && editMember && (
+            <div className="rounded-xl border border-[#C7D7CD] bg-[#EFF6F1] p-4 text-xs dark:border-[#325240] dark:bg-[#192B21]">
+              <div className="flex items-start gap-2.5">
+                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#1B3B2B] dark:text-[#7AC49A]" />
+                <div className="space-y-1">
+                  <p className="font-semibold text-[#1B3B2B] dark:text-[#ECF1EE]">
+                    Konfirmasi Perubahan Data ({pendingConfirm.changedLabels.length} kolom)
+                  </p>
+                  <p className="text-[#3A4F42] dark:text-[#B9CBC0]">
+                    Kolom yang akan diperbarui:{' '}
+                    <strong className="text-[#1B3B2B] dark:text-[#9EDBBA]">
+                      {pendingConfirm.changedLabels.join(', ')}
+                    </strong>
+                    . Seluruh data profil lain yang tidak diubah tetap aman dan tidak terhapus.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-[#ECE7DD] pt-4 dark:border-[#24362C]">
+            {pendingConfirm ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setPendingConfirm(null)}
+                  disabled={saving}
+                  className="rounded-lg border border-[#D9D2C5] bg-white px-4 py-2 text-sm font-medium text-[#34423A] hover:bg-[#F8F6F1] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#D5E1DA]"
+                >
+                  Periksa Lagi
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving || uploadingPhoto}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#1B3B2B] px-5 py-2 text-sm font-medium text-white hover:bg-[#132B1F] disabled:opacity-50 dark:bg-[#2E5D46]"
+                >
+                  {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+                  <span>Konfirmasi & Simpan</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  disabled={saving}
+                  className="rounded-lg border border-[#D9D2C5] bg-white px-4 py-2 text-sm font-medium text-[#34423A] hover:bg-[#F8F6F1] dark:border-[#2F4237] dark:bg-[#18261F] dark:text-[#D5E1DA]"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving || uploadingPhoto}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#1B3B2B] px-5 py-2 text-sm font-medium text-white hover:bg-[#132B1F] disabled:opacity-50 dark:bg-[#2E5D46]"
+                >
+                  {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+                  <span>{editMember ? 'Simpan Perubahan' : 'Simpan Anggota'}</span>
+                </button>
+              </>
+            )}
           </div>
         </form>
       </div>

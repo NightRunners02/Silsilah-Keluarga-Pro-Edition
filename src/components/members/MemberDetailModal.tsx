@@ -1,14 +1,18 @@
 import {
+  Camera,
   Download,
   Edit3,
   FileText,
   GitFork,
+  Loader2,
   Printer,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { useState, type ChangeEvent } from 'react';
+import { updateOwnMemberPhoto } from '../../services/authService';
+import { updateFamilyMember } from '../../services/familyService';
 import { createFamilyDocument, deleteFamilyDocument } from '../../services/galleryService';
 import { uploadFileToSupabase } from '../../services/storageService';
 import type {
@@ -44,6 +48,7 @@ interface MemberDetailModalProps {
   familyId: string | null;
   familyName?: string;
   headMemberId?: string | null;
+  currentUserMemberId?: string | null;
   canEdit: boolean;
   kinship: MemberKinship | null;
   gallery: FamilyGalleryItem[];
@@ -55,6 +60,7 @@ interface MemberDetailModalProps {
   onEdit: (member: FamilyMember) => void;
   onDelete: (kinship: MemberKinship) => void;
   onFocusOnTree: (memberId: string) => void;
+  onMemberUpdated?: (member: FamilyMember) => void;
   onDataChanged: () => void;
   onNotify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
@@ -63,6 +69,7 @@ export function MemberDetailModal({
   familyId,
   familyName = 'Silsilah Keluarga Besar',
   headMemberId = null,
+  currentUserMemberId = null,
   canEdit,
   kinship,
   gallery,
@@ -74,20 +81,70 @@ export function MemberDetailModal({
   onEdit,
   onDelete,
   onFocusOnTree,
+  onMemberUpdated,
   onDataChanged,
   onNotify,
 }: MemberDetailModalProps) {
   const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [docType, setDocType] = useState<DocumentType>('archive');
 
   if (!kinship) return null;
 
   const { member } = kinship;
   const isFamilyHead = Boolean(headMemberId && headMemberId === member.id);
+  const isOwnProfile = Boolean(currentUserMemberId && member.id === currentUserMemberId);
+  const canChangePhoto = canEdit || isOwnProfile;
   const overallMaritalStatus = resolveMemberMaritalStatus(kinship.spouses);
   const age = calculateAge(member.birth_date, member.death_date, member.is_alive);
   const memberPhotos = gallery.filter((g) => g.member_ids?.includes(member.id));
   const memberDocs = documents.filter((d) => d.member_id === member.id);
+
+  const handleChangePhoto = async (e: ChangeEvent<HTMLInputElement>) => {
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
+    if (!file || !familyId || !canChangePhoto) return;
+    setUploadingPhoto(true);
+    try {
+      const { url } = await uploadFileToSupabase(
+        'family-photos',
+        file,
+        `avatars/${member.id}`,
+        familyId
+      );
+      const updated = canEdit
+        ? await updateFamilyMember(member.id, familyId, { photo_url: url })
+        : await updateOwnMemberPhoto(url);
+      onMemberUpdated?.(updated);
+      onDataChanged();
+      onNotify(
+        'success',
+        'Foto profil diperbarui dan otomatis diterapkan sebagai latar kartu Family Tree.'
+      );
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal memperbarui foto profil.');
+    } finally {
+      inputEl.value = '';
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handleRemovePhoto = async () => {
+    if (!familyId || !canChangePhoto || !member.photo_url) return;
+    setUploadingPhoto(true);
+    try {
+      const updated = canEdit
+        ? await updateFamilyMember(member.id, familyId, { photo_url: null })
+        : await updateOwnMemberPhoto(null);
+      onMemberUpdated?.(updated);
+      onDataChanged();
+      onNotify('success', 'Foto profil dihapus; kartu kembali menggunakan gradien bawaan.');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menghapus foto profil.');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
 
   const handleUploadDoc = async (e: ChangeEvent<HTMLInputElement>) => {
     if (!canEdit || !familyId) return;
@@ -179,6 +236,36 @@ export function MemberDetailModal({
                 <LifeStatusBadge isAlive={member.is_alive} />
                 <MaritalStatusBadge status={overallMaritalStatus} />
               </div>
+              {canChangePhoto && (
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[#D4CCC0] bg-white px-2.5 py-1 text-[11px] font-medium text-[#1B3B2B] hover:bg-[#F3EFE6] dark:border-[#324A3C] dark:bg-[#141F19] dark:text-[#9EDBBA]">
+                    {uploadingPhoto ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Camera className="h-3 w-3" />
+                    )}
+                    <span>{uploadingPhoto ? 'Mengunggah...' : 'Ganti Foto'}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      onChange={handleChangePhoto}
+                      disabled={uploadingPhoto}
+                      className="hidden"
+                    />
+                  </label>
+                  {isSafeHttpUrl(member.photo_url) && (
+                    <button
+                      type="button"
+                      onClick={handleRemovePhoto}
+                      disabled={uploadingPhoto}
+                      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[#9A342B] hover:bg-red-50 disabled:opacity-50 dark:text-red-400 dark:hover:bg-red-950/30"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>Hapus Foto</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 

@@ -29,10 +29,8 @@ export interface FamilyNodeData extends Record<string, unknown> {
   hasChildren: boolean;
   childrenCount: number;
   spousesCount: number;
-  canEdit: boolean;
   onOpenInfo: (memberId: string) => void;
   onToggleCollapse: (memberId: string) => void;
-  onQuickAddChild: (memberId: string) => void;
 }
 
 export interface MarriageHubNodeData extends Record<string, unknown> {
@@ -55,15 +53,13 @@ export interface TreeLayoutOptions {
   generationFilter: number | 'all';
   collapsedIds: Set<string>;
   customLabels?: Record<string, string>;
-  canEdit: boolean;
   isDark?: boolean;
   onOpenInfo: (memberId: string) => void;
   onToggleCollapse: (memberId: string) => void;
-  onQuickAddChild: (memberId: string) => void;
 }
 
 export const TREE_NODE_WIDTH = 264;
-export const TREE_NODE_HEIGHT = 156;
+export const TREE_NODE_HEIGHT = 136;
 const H_GAP = 72;
 const SPOUSE_GAP = 104;
 const V_GAP = 148;
@@ -92,11 +88,9 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
     generationFilter,
     collapsedIds,
     customLabels,
-    canEdit,
     isDark = false,
     onOpenInfo,
     onToggleCollapse,
-    onQuickAddChild,
   } = options;
 
   if (members.length === 0) {
@@ -465,10 +459,8 @@ export function buildFamilyTreeElements(options: TreeLayoutOptions): {
         hasChildren: childrenCount > 0,
         childrenCount,
         spousesCount,
-        canEdit,
         onOpenInfo,
         onToggleCollapse,
-        onQuickAddChild,
       },
     });
   }

@@ -152,7 +152,10 @@ export async function fetchAllFamilyData(familyId: string): Promise<FullFamilyDa
   }
 
   const mergedSettings: FamilySettings | null = rawSettings
-    ? { ...rawSettings, generation_labels: mergedLabels }
+    ? {
+        ...rawSettings,
+        generation_labels: mergedLabels,
+      }
     : familyRes.data
     ? {
         id: '',
@@ -185,6 +188,17 @@ export async function fetchAllFamilyData(familyId: string): Promise<FullFamilyDa
     settings: mergedSettings,
     activityLogs: (logsRes.data || []) as FamilyActivityLog[],
   };
+}
+
+export async function fetchFamilyMembersByFamily(familyId: string): Promise<FamilyMember[]> {
+  if (!supabase) throw new Error(getReadableSupabaseError(null));
+  const { data, error } = await supabase
+    .from('family_members')
+    .select('*')
+    .eq('family_id', familyId)
+    .order('full_name', { ascending: true });
+  if (error) throw new Error(getReadableSupabaseError(error));
+  return (data || []) as FamilyMember[];
 }
 
 export type MemberInput = Omit<FamilyMember, 'id' | 'family_id' | 'created_at' | 'updated_at'>;
@@ -221,13 +235,32 @@ export async function updateFamilyMember(
 ): Promise<FamilyMember> {
   if (!supabase) throw new Error(getReadableSupabaseError(null));
 
-  const payload = { ...input };
+  const payload: Partial<MemberInput> = {};
+  for (const [rawKey, value] of Object.entries(input)) {
+    if (value !== undefined) {
+      (payload as Record<string, unknown>)[rawKey] = value;
+    }
+  }
+
   if (payload.full_name !== undefined) {
     payload.full_name = payload.full_name.trim();
   }
   if (payload.is_alive === true) {
     payload.death_date = null;
     payload.death_place = null;
+  }
+
+  // If no columns changed, return current stored row cleanly without touching the DB
+  if (Object.keys(payload).length === 0) {
+    const { data: currentRow, error: fetchErr } = await supabase
+      .from('family_members')
+      .select('*')
+      .eq('id', id)
+      .eq('family_id', familyId)
+      .single();
+
+    if (fetchErr) throw new Error(getReadableSupabaseError(fetchErr));
+    return currentRow as FamilyMember;
   }
 
   const { data, error } = await supabase

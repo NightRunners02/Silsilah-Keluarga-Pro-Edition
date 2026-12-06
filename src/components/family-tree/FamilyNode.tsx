@@ -1,6 +1,7 @@
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
-import { ChevronDown, ChevronRight, Crown, Info, Plus, UserRound } from 'lucide-react';
-import { memo } from 'react';
+import { ChevronDown, ChevronRight, Crown, Info } from 'lucide-react';
+import { memo, useEffect, useState } from 'react';
+import { resolveFamilyCardAppearance } from '../../utils/cardTheme';
 import { getInitials, getYearFromDate, isSafeHttpUrl } from '../../utils/formatters';
 import type { FamilyNodeData, MarriageHubNodeData } from '../../utils/treeLayout';
 import {
@@ -21,11 +22,15 @@ function FamilyNodeComponent({ data }: NodeProps<Node<FamilyNodeData>>) {
     isCollapsed,
     hasChildren,
     childrenCount,
-    canEdit,
     onOpenInfo,
     onToggleCollapse,
-    onQuickAddChild,
   } = data;
+
+  const [photoBroken, setPhotoBroken] = useState(false);
+
+  useEffect(() => {
+    setPhotoBroken(false);
+  }, [member.photo_url]);
 
   const birthYear = getYearFromDate(member.birth_date);
   const deathYear = getYearFromDate(member.death_date);
@@ -37,21 +42,11 @@ function FamilyNodeComponent({ data }: NodeProps<Node<FamilyNodeData>>) {
     ? 'Tahun lahir -'
     : `Wafat ${deathYear || '-'}`;
 
-  const topAccent = !member.is_alive
-    ? 'bg-[#7A756C] dark:bg-[#5E5B53]'
-    : isFamilyHead
-    ? 'bg-gradient-to-r from-[#9E6E22] via-[#C9963B] to-[#9E6E22]'
-    : member.gender === 'female'
-    ? 'bg-[#7A5C43] dark:bg-[#B98D68]'
-    : 'bg-[#1B3B2B] dark:bg-[#3B8662]';
-
-  const cardSurface = !member.is_alive
-    ? 'bg-[#F4F1EC] border-[#C9C1B4] text-[#323A35] dark:bg-[#1D221F] dark:border-[#3A433E] dark:text-[#D5DDD8]'
-    : isFamilyHead
-    ? 'bg-[#FFFDF9] border-[#D7B984] text-[#1A241E] dark:bg-[#19231C] dark:border-[#7B6135] dark:text-[#ECF1EE]'
-    : member.gender === 'female'
-    ? 'bg-[#FFFDFB] border-[#DEC9B9] text-[#1A241E] dark:bg-[#211C18] dark:border-[#564336] dark:text-[#EFE9E4]'
-    : 'bg-white border-[#C6D5CC] text-[#1A241E] dark:bg-[#15221B] dark:border-[#2C4637] dark:text-[#ECF1EE]';
+  const appearance = resolveFamilyCardAppearance({
+    member,
+    isFamilyHead,
+    photoBroken,
+  });
 
   const avatarTint = !member.is_alive
     ? 'bg-[#6F6B64] text-[#F8F6F1]'
@@ -62,9 +57,13 @@ function FamilyNodeComponent({ data }: NodeProps<Node<FamilyNodeData>>) {
   const genderMarker =
     member.gender === 'female' ? 'Perempuan' : member.gender === 'male' ? 'Laki-laki' : 'Lainnya';
 
+  const onPhoto = appearance.hasPhotoBackground;
+
   return (
     <div
-      className={`group relative w-[264px] overflow-hidden rounded-xl border transition-all duration-150 ${cardSurface} ${
+      className={`group relative w-[264px] min-h-[136px] cursor-pointer overflow-hidden rounded-xl border transition-all duration-150 ${
+        onPhoto ? 'text-white' : appearance.gradientClass
+      } ${appearance.borderClass} ${
         isSelected
           ? 'ring-2 ring-[#1B3B2B] ring-offset-2 ring-offset-[#F8F6F1] shadow-md dark:ring-[#7AC49A] dark:ring-offset-[#0D1511]'
           : isHighlighted
@@ -72,149 +71,166 @@ function FamilyNodeComponent({ data }: NodeProps<Node<FamilyNodeData>>) {
           : 'shadow-xs hover:border-[#1B3B2B]/60 hover:shadow-sm dark:hover:border-[#7AC49A]/60'
       } ${isDimmed ? 'opacity-35' : 'opacity-100'}`}
     >
-      {/* Top Role / Gender Color Bar */}
-      <div className={`h-1.5 w-full ${topAccent}`} />
+      {/* Automatic Member Profile Photo Background (cover + center) with Dark Contrast Gradient Overlay */}
+      {onPhoto && appearance.backgroundPhotoUrl && (
+        <div className="pointer-events-none absolute inset-0 overflow-hidden">
+          <img
+            src={appearance.backgroundPhotoUrl}
+            alt=""
+            referrerPolicy="no-referrer"
+            onError={() => setPhotoBroken(true)}
+            className={`h-full w-full object-cover object-center ${
+              !member.is_alive ? 'grayscale-[45%]' : ''
+            }`}
+          />
+          <div className={`absolute inset-0 ${appearance.photoOverlayClass}`} />
+        </div>
+      )}
 
       <Handle
         id="top"
         type="target"
         position={Position.Top}
-        className="!h-2.5 !w-2.5 !border-white !bg-[#1B3B2B] dark:!border-[#16231C] dark:!bg-[#7AC49A]"
+        className="!z-20 !h-2.5 !w-2.5 !border-white !bg-[#1B3B2B] dark:!border-[#16231C] dark:!bg-[#7AC49A]"
       />
       <Handle
         id="left"
         type="target"
         position={Position.Left}
-        className="!h-2.5 !w-2.5 !border-white !bg-[#7A5C43] dark:!border-[#16231C] dark:!bg-[#D1AA89]"
+        className="!z-20 !h-2.5 !w-2.5 !border-white !bg-[#7A5C43] dark:!border-[#16231C] dark:!bg-[#D1AA89]"
       />
       <Handle
         id="right"
         type="source"
         position={Position.Right}
-        className="!h-2.5 !w-2.5 !border-white !bg-[#7A5C43] dark:!border-[#16231C] dark:!bg-[#D1AA89]"
+        className="!z-20 !h-2.5 !w-2.5 !border-white !bg-[#7A5C43] dark:!border-[#16231C] dark:!bg-[#D1AA89]"
       />
       <Handle
         id="bottom"
         type="source"
         position={Position.Bottom}
-        className="!h-2.5 !w-2.5 !border-white !bg-[#1B3B2B] dark:!border-[#16231C] dark:!bg-[#7AC49A]"
+        className="!z-20 !h-2.5 !w-2.5 !border-white !bg-[#1B3B2B] dark:!border-[#16231C] dark:!bg-[#7AC49A]"
       />
 
-      {/* Top Metadata Line + Kepala Keluarga Indicator + Info Icon */}
-      <div className="flex items-center justify-between gap-1.5 border-b border-black/6 px-3 py-1.5 dark:border-white/10">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate text-[11px] font-medium text-[#5D6B63] tabular-nums dark:text-[#9DB2A6]">
-            {generation ? `Gen ${generation}` : 'Gen -'} · {genderMarker}
-          </span>
-          {isFamilyHead && (
-            <span
-              title="Kepala Keluarga"
-              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-[#FBF2E0] px-1.5 py-0.5 text-[10px] font-semibold text-[#8A5A12] dark:bg-[#332714] dark:text-[#F0CB8B]"
-            >
-              <Crown className="h-2.5 w-2.5" />
-              <span>Kepala</span>
-            </span>
-          )}
-        </div>
+      <div className="relative z-10">
+        {/* Top Role / Gender Gradient Bar */}
+        <div className={`h-1.5 w-full ${appearance.topAccentClass}`} />
 
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onOpenInfo(member.id);
-          }}
-          title={`Lihat informasi lengkap ${member.full_name}`}
-          aria-label={`Informasi lengkap ${member.full_name}`}
-          className="nodrag nopan inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[#DCD5C9] bg-white text-[#1B3B2B] transition-colors hover:border-[#1B3B2B] hover:bg-[#1B3B2B] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1B3B2B] dark:border-[#324A3C] dark:bg-[#1D2D24] dark:text-[#9EDBBA] dark:hover:border-[#7AC49A] dark:hover:bg-[#2E5D46]"
-        >
-          <Info className="h-3.5 w-3.5" />
-        </button>
-      </div>
-
-      {/* Main Card Content */}
-      <div className="flex items-center gap-3 px-3 pt-2.5 pb-2">
+        {/* Header Row: Metadata + Kepala Badge + Collapse + Info Icon */}
         <div
-          className={`flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-black/10 dark:border-white/10 ${avatarTint} ${
-            !member.is_alive ? 'grayscale-[40%]' : ''
+          className={`flex items-center justify-between gap-1.5 border-b px-3 py-1.5 ${
+            onPhoto ? 'border-white/15' : 'border-black/8 dark:border-white/10'
           }`}
         >
-          {isSafeHttpUrl(member.photo_url) ? (
-            <img
-              src={member.photo_url!}
-              alt={member.full_name}
-              referrerPolicy="no-referrer"
-              className="h-full w-full object-cover"
-            />
-          ) : (
-            <span className="font-serif text-sm font-semibold">{getInitials(member.full_name)}</span>
-          )}
-        </div>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span
+              className={`truncate text-[11px] font-medium tabular-nums ${
+                onPhoto ? 'text-[#E3ECE7]' : 'text-[#526058] dark:text-[#A5B8AD]'
+              }`}
+            >
+              {generation ? `Gen ${generation}` : 'Gen -'} · {genderMarker}
+            </span>
+            {isFamilyHead && (
+              <span
+                title="Kepala Keluarga"
+                className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                  onPhoto
+                    ? 'border border-[#DFB05A]/45 bg-black/50 text-[#F8D994]'
+                    : 'bg-[#FBF2E0]/95 text-[#8A5A12] dark:bg-[#332714]/90 dark:text-[#F0CB8B]'
+                }`}
+              >
+                <Crown className="h-2.5 w-2.5" />
+                <span>Kepala</span>
+              </span>
+            )}
+          </div>
 
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-[13.5px] font-semibold leading-snug text-[#1A241E] dark:text-[#ECF1EE]">
-            {member.full_name}
-          </p>
-          <p className="mt-0.5 truncate text-[11px] text-[#5D6B63] tabular-nums dark:text-[#9DB2A6]">
-            {member.nickname ? `"${member.nickname}" · ` : ''}
-            {yearRange}
-          </p>
-        </div>
-      </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {hasChildren && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleCollapse(member.id);
+                }}
+                title={isCollapsed ? 'Tampilkan cabang keturunan' : 'Lipat cabang keturunan'}
+                className={`nodrag nopan inline-flex h-6 items-center gap-0.5 rounded-md border px-1.5 text-[10.5px] font-semibold transition-colors tabular-nums ${
+                  onPhoto
+                    ? 'border-white/25 bg-black/45 text-white hover:bg-black/65 backdrop-blur-2xs'
+                    : 'border-black/10 bg-white/85 text-[#1B3B2B] hover:bg-[#ECE7DD] dark:border-white/15 dark:bg-[#1D2D24]/90 dark:text-[#B9DEC9] dark:hover:bg-[#2A3F33]'
+                }`}
+              >
+                {isCollapsed ? (
+                  <ChevronRight className="h-3 w-3" />
+                ) : (
+                  <ChevronDown className="h-3 w-3" />
+                )}
+                <span>{childrenCount}</span>
+              </button>
+            )}
 
-      {/* Unified Status Row: Life Status + Marital Status */}
-      <div className="flex items-center gap-1.5 px-3 pb-2.5">
-        <LifeStatusBadge isAlive={member.is_alive} compact />
-        <MaritalStatusBadge status={maritalStatus} compact />
-      </div>
-
-      {/* Footer Micro-Actions */}
-      <div className="flex items-center justify-between border-t border-black/6 px-3 py-1.5 text-[11px] text-[#5D6B63] dark:border-white/10 dark:text-[#9DB2A6]">
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onOpenInfo(member.id);
-          }}
-          className="nodrag nopan inline-flex items-center gap-1 font-medium text-[#1B3B2B] hover:underline dark:text-[#9EDBBA]"
-        >
-          <UserRound className="h-3 w-3" />
-          <span>Detail</span>
-        </button>
-
-        <div className="flex items-center gap-1.5">
-          {canEdit && (
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onQuickAddChild(member.id);
+                onOpenInfo(member.id);
               }}
-              title={`Tambah anak untuk ${member.full_name}`}
-              className="nodrag nopan inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-medium text-[#7A5C43] hover:bg-[#7A5C43]/10 dark:text-[#D9B493] dark:hover:bg-[#7A5C43]/25"
+              title={`Lihat informasi lengkap ${member.full_name}`}
+              aria-label={`Informasi lengkap ${member.full_name}`}
+              className={`nodrag nopan inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition-colors focus-visible:outline-2 ${
+                onPhoto
+                  ? 'border-white/25 bg-black/45 text-white hover:border-white/60 hover:bg-black/70 focus-visible:outline-white backdrop-blur-2xs'
+                  : 'border-[#DCD5C9] bg-white/95 text-[#1B3B2B] hover:border-[#1B3B2B] hover:bg-[#1B3B2B] hover:text-white focus-visible:outline-[#1B3B2B] dark:border-[#324A3C] dark:bg-[#1D2D24]/95 dark:text-[#9EDBBA] dark:hover:border-[#7AC49A] dark:hover:bg-[#2E5D46]'
+              }`}
             >
-              <Plus className="h-3 w-3" />
-              <span>Anak</span>
+              <Info className="h-3.5 w-3.5" />
             </button>
-          )}
+          </div>
+        </div>
 
-          {hasChildren && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleCollapse(member.id);
-              }}
-              title={isCollapsed ? 'Tampilkan cabang keturunan' : 'Lipat cabang keturunan'}
-              className="nodrag nopan inline-flex items-center gap-0.5 rounded bg-[#ECE7DD] px-1.5 py-0.5 font-medium text-[#1B3B2B] hover:bg-[#DFD8CA] tabular-nums dark:bg-[#23362C] dark:text-[#B9DEC9] dark:hover:bg-[#2D4539]"
+        {/* Main Card Identity Row */}
+        <div className="flex items-center gap-3 px-3 pt-2.5 pb-2">
+          <div
+            className={`flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border shadow-2xs ${
+              onPhoto ? 'border-white/30 ring-1 ring-black/25' : 'border-black/12 dark:border-white/15'
+            } ${avatarTint} ${!member.is_alive ? 'grayscale-[40%]' : ''}`}
+          >
+            {!photoBroken && isSafeHttpUrl(member.photo_url) ? (
+              <img
+                src={member.photo_url!}
+                alt={member.full_name}
+                referrerPolicy="no-referrer"
+                onError={() => setPhotoBroken(true)}
+                className="h-full w-full object-cover object-center"
+              />
+            ) : (
+              <span className="font-serif text-sm font-semibold">{getInitials(member.full_name)}</span>
+            )}
+          </div>
+
+          <div className="min-w-0 flex-1">
+            <p
+              className={`truncate text-[13.5px] font-semibold leading-snug ${
+                onPhoto ? 'text-white drop-shadow-2xs' : 'text-[#152019] dark:text-[#F2F6F4]'
+              }`}
             >
-              {isCollapsed ? (
-                <ChevronRight className="h-3 w-3" />
-              ) : (
-                <ChevronDown className="h-3 w-3" />
-              )}
-              <span>{childrenCount}</span>
-            </button>
-          )}
+              {member.full_name}
+            </p>
+            <p
+              className={`mt-0.5 truncate text-[11px] font-medium tabular-nums ${
+                onPhoto ? 'text-[#DCE5E0]' : 'text-[#526058] dark:text-[#A5B8AD]'
+              }`}
+            >
+              {member.nickname ? `"${member.nickname}" · ` : ''}
+              {yearRange}
+            </p>
+          </div>
+        </div>
+
+        {/* Compact Status Row */}
+        <div className="flex items-center gap-1.5 px-3 pb-2.5">
+          <LifeStatusBadge isAlive={member.is_alive} compact onDarkSurface={onPhoto} />
+          <MaritalStatusBadge status={maritalStatus} compact onDarkSurface={onPhoto} />
         </div>
       </div>
     </div>

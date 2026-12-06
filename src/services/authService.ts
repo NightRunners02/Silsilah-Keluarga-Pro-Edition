@@ -1,5 +1,5 @@
 import { getReadableSupabaseError, setSupabaseSessionToken, supabase } from '../lib/supabase';
-import type { AppUser, AuthUserSession, Family } from '../types/family';
+import type { AppUser, AuthUserSession, Family, FamilyMember } from '../types/family';
 
 export interface AuthBootstrapStatus {
   has_admin: boolean;
@@ -202,4 +202,13 @@ export async function adminChangeOwnPassword(input: {
     p_new_email: input.newEmail?.trim() || null,
   });
   if (error) throw new Error(getReadableSupabaseError(error));
+}
+
+export async function updateOwnMemberPhoto(photoUrl: string | null): Promise<FamilyMember> {
+  if (!supabase) throw new Error(getReadableSupabaseError(null));
+  const { data, error } = await supabase.rpc('update_own_member_photo', {
+    p_photo_url: photoUrl || null,
+  });
+  if (error) throw new Error(getReadableSupabaseError(error));
+  return data as FamilyMember;
 }

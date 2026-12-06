@@ -16,6 +16,7 @@ import {
   Shield,
   Sun,
   TreePine,
+  UserRound,
   Users,
   X,
 } from 'lucide-react';
@@ -36,6 +37,7 @@ interface AppShellProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   onOpenLogin: () => void;
+  onOpenOwnProfile?: (memberId: string) => void;
   onLogout: () => void;
   onSwitchFamily: (familyId: string) => void;
   totalMembers: number;
@@ -87,6 +89,7 @@ export function AppShell({
   theme,
   onToggleTheme,
   onOpenLogin,
+  onOpenOwnProfile,
   onLogout,
   onSwitchFamily,
   totalMembers,
@@ -210,6 +213,16 @@ export function AppShell({
             {session?.full_name || 'Pengunjung'}
             {activeFamily?.head_name ? ` · Kepala: ${activeFamily.head_name}` : ''}
           </p>
+          {session?.member_id && onOpenOwnProfile && (
+            <button
+              type="button"
+              onClick={() => onOpenOwnProfile(session.member_id!)}
+              className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/8 px-2.5 py-1.5 text-[11px] font-medium text-[#E9F2EC] hover:bg-white/15"
+            >
+              <UserRound className="h-3.5 w-3.5" />
+              <span>Foto & Profil Saya</span>
+            </button>
+          )}
         </div>
       </aside>
 
@@ -291,16 +304,31 @@ export function AppShell({
               })}
             </nav>
 
-            <div className="border-t border-white/10 px-4 py-3 text-xs text-[#9FB2A7] flex items-center justify-between">
-              <span className="truncate font-medium text-[#DCE5DF]">{roleLabel(session?.role)}</span>
-              {isSignedInAccount && (
+            <div className="border-t border-white/10 px-4 py-3 text-xs text-[#9FB2A7] space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="truncate font-medium text-[#DCE5DF]">{roleLabel(session?.role)}</span>
+                {isSignedInAccount && (
+                  <button
+                    type="button"
+                    onClick={onLogout}
+                    className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-[#E6C7C2] hover:bg-white/10"
+                  >
+                    <LogOut className="h-3 w-3" />
+                    <span>Keluar</span>
+                  </button>
+                )}
+              </div>
+              {session?.member_id && onOpenOwnProfile && (
                 <button
                   type="button"
-                  onClick={onLogout}
-                  className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-[#E6C7C2] hover:bg-white/10"
+                  onClick={() => {
+                    onOpenOwnProfile(session.member_id!);
+                    setMobileMenuOpen(false);
+                  }}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/8 px-2.5 py-1.5 text-[11px] font-medium text-[#E9F2EC] hover:bg-white/15"
                 >
-                  <LogOut className="h-3 w-3" />
-                  <span>Keluar</span>
+                  <UserRound className="h-3.5 w-3.5" />
+                  <span>Foto & Profil Saya</span>
                 </button>
               )}
             </div>

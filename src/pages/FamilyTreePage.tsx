@@ -7,6 +7,7 @@ import type { KinshipGraph } from '../utils/kinship';
 interface FamilyTreePageProps {
   familyId: string | null;
   canEdit: boolean;
+  currentUserMemberId?: string | null;
   theme: ThemeMode;
   members: FamilyMember[];
   marriages: FamilyMarriage[];
@@ -21,13 +22,14 @@ interface FamilyTreePageProps {
     target: FamilyMember
   ) => void;
   onAddFirstMember: () => void;
-  onDataChanged: () => void;
+  onMemberUpdated: (member: FamilyMember) => void;
   onNotify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
 export function FamilyTreePage({
   familyId,
   canEdit,
+  currentUserMemberId = null,
   theme,
   members,
   marriages,
@@ -39,7 +41,7 @@ export function FamilyTreePage({
   onOpenFullProfile,
   onQuickAddRelation,
   onAddFirstMember,
-  onDataChanged,
+  onMemberUpdated,
   onNotify,
 }: FamilyTreePageProps) {
   return (
@@ -51,8 +53,8 @@ export function FamilyTreePage({
           </h2>
           <p className="text-xs text-[#526058] dark:text-[#9CB0A4]">
             {canEdit
-              ? 'Telusuri seluruh generasi, sorot garis keturunan, dan klik ikon informasi (ⓘ) pada setiap kartu untuk profil lengkap maupun edit langsung.'
-              : 'Telusuri seluruh generasi, sorot garis keturunan, dan klik ikon informasi (ⓘ) pada setiap kartu untuk melihat profil lengkap (mode baca).'}
+              ? 'Telusuri seluruh generasi, klik kartu untuk menyorot garis keturunan, dan klik dua kali atau ikon (ⓘ) untuk profil serta pengelolaan relasi.'
+              : 'Telusuri seluruh generasi, klik kartu untuk menyorot garis keturunan, dan klik dua kali atau ikon (ⓘ) untuk melihat profil lengkap.'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[#526058] dark:text-[#9CB0A4]">
@@ -82,6 +84,7 @@ export function FamilyTreePage({
       <FamilyTree
         familyId={familyId}
         canEdit={canEdit}
+        currentUserMemberId={currentUserMemberId}
         theme={theme}
         members={members}
         marriages={marriages}
@@ -94,7 +97,7 @@ export function FamilyTreePage({
         onOpenFullProfile={onOpenFullProfile}
         onQuickAddRelation={onQuickAddRelation}
         onAddFirstMember={onAddFirstMember}
-        onDataChanged={onDataChanged}
+        onMemberUpdated={onMemberUpdated}
         onNotify={onNotify}
       />
     </div>

@@ -24,6 +24,7 @@ import {
   adminUpdateFamily,
   adminUpsertUser,
 } from '../services/authService';
+import { fetchFamilyMembersByFamily } from '../services/familyService';
 import type { AppUser, Family, FamilyMember } from '../types/family';
 
 interface AdminDashboardProps {
@@ -63,6 +64,9 @@ export function AdminDashboard({
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [userRole, setUserRole] = useState<'kepala_keluarga' | 'anggota' | 'admin'>('kepala_keluarga');
   const [userFamilyId, setUserFamilyId] = useState<string>(activeFamilyId || '');
+  const [userMemberId, setUserMemberId] = useState<string>('');
+  const [familyMembersForUser, setFamilyMembersForUser] = useState<FamilyMember[]>(activeFamilyMembers);
+  const [loadingFamilyMembers, setLoadingFamilyMembers] = useState(false);
   const [userFullName, setUserFullName] = useState('');
   const [userUsername, setUserUsername] = useState('');
   const [userEmail, setUserEmail] = useState('');
@@ -98,6 +102,34 @@ export function AdminDashboard({
       setUserFamilyId((prev) => prev || activeFamilyId);
     }
   }, [activeFamilyId]);
+
+  useEffect(() => {
+    if (userRole === 'admin' || !userFamilyId) {
+      setFamilyMembersForUser([]);
+      return;
+    }
+    if (userFamilyId === activeFamilyId) {
+      setFamilyMembersForUser(activeFamilyMembers);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingFamilyMembers(true);
+    fetchFamilyMembersByFamily(userFamilyId)
+      .then((list) => {
+        if (!cancelled) setFamilyMembersForUser(list);
+      })
+      .catch(() => {
+        if (!cancelled) setFamilyMembersForUser([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingFamilyMembers(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [userRole, userFamilyId, activeFamilyId, activeFamilyMembers]);
 
   const handleSaveFamily = async (e: FormEvent) => {
     e.preventDefault();
@@ -163,6 +195,7 @@ export function AdminDashboard({
         id: editingUserId,
         role: userRole,
         family_id: userRole === 'admin' ? null : userFamilyId || activeFamilyId || null,
+        member_id: userRole === 'admin' ? null : userMemberId || null,
         full_name: userFullName.trim(),
         username: userUsername.trim() || null,
         email: userEmail.trim() || null,
@@ -174,6 +207,7 @@ export function AdminDashboard({
         editingUserId ? 'Akun pengguna berhasil diperbarui.' : 'Akun pengguna baru berhasil dibuat.'
       );
       setEditingUserId(null);
+      setUserMemberId('');
       setUserFullName('');
       setUserUsername('');
       setUserEmail('');
@@ -537,24 +571,52 @@ export function AdminDashboard({
             </div>
 
             {userRole !== 'admin' && (
-              <div>
-                <label className="block text-xs font-medium text-[#34423A] dark:text-[#D5E1DA]">
-                  Keluarga Terkait *
-                </label>
-                <select
-                  required
-                  value={userFamilyId}
-                  onChange={(e) => setUserFamilyId(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-2 text-xs dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
-                >
-                  <option value="">Pilih keluarga...</option>
-                  {families.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.name}
+              <>
+                <div>
+                  <label className="block text-xs font-medium text-[#34423A] dark:text-[#D5E1DA]">
+                    Keluarga Terkait *
+                  </label>
+                  <select
+                    required
+                    value={userFamilyId}
+                    onChange={(e) => {
+                      setUserFamilyId(e.target.value);
+                      setUserMemberId('');
+                    }}
+                    className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-2 text-xs dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
+                  >
+                    <option value="">Pilih keluarga...</option>
+                    {families.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#34423A] dark:text-[#D5E1DA]">
+                    Profil Anggota Terkait (Opsional)
+                  </label>
+                  <select
+                    value={userMemberId}
+                    onChange={(e) => setUserMemberId(e.target.value)}
+                    disabled={loadingFamilyMembers || !userFamilyId}
+                    className="mt-1 w-full rounded-lg border border-[#DCD5C9] bg-white px-3 py-2 text-xs disabled:opacity-60 dark:border-[#2F4237] dark:bg-[#101914] dark:text-[#EDF3EF]"
+                  >
+                    <option value="">
+                      {loadingFamilyMembers
+                        ? 'Memuat anggota...'
+                        : '— Belum ditautkan ke profil anggota —'}
                     </option>
-                  ))}
-                </select>
-              </div>
+                    {familyMembersForUser.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.full_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
             )}
 
             <div>
@@ -627,6 +689,7 @@ export function AdminDashboard({
                     type="button"
                     onClick={() => {
                       setEditingUserId(null);
+                      setUserMemberId('');
                       setUserFullName('');
                       setUserUsername('');
                       setUserEmail('');
@@ -671,6 +734,7 @@ export function AdminDashboard({
                       {u.role === 'admin' ? 'Akses Seluruh Keluarga' : familyNameOf(u.family_id)}
                       {u.username ? ` · @${u.username}` : ''}
                       {u.email ? ` · ${u.email}` : ''}
+                      {u.member_id ? ' · Terhubung ke profil anggota' : ''}
                       {!u.is_active ? ' · Nonaktif' : ''}
                     </p>
                   </div>
@@ -681,6 +745,7 @@ export function AdminDashboard({
                         setEditingUserId(u.id);
                         setUserRole(u.role);
                         setUserFamilyId(u.family_id || activeFamilyId || '');
+                        setUserMemberId(u.member_id || '');
                         setUserFullName(u.full_name);
                         setUserUsername(u.username || '');
                         setUserEmail(u.email || '');

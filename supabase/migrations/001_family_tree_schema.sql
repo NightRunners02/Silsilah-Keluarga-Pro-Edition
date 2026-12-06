@@ -819,6 +819,16 @@ AS $$
   SELECT family_id FROM public.current_session_info() LIMIT 1;
 $$;
 
+CREATE OR REPLACE FUNCTION public.current_user_member_id()
+RETURNS UUID
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+  SELECT member_id FROM public.current_session_info() LIMIT 1;
+$$;
+
 CREATE OR REPLACE FUNCTION public.is_app_admin()
 RETURNS BOOLEAN
 LANGUAGE sql
@@ -892,7 +902,7 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION public.can_write_storage_object(obj_name TEXT)
+CREATE OR REPLACE FUNCTION public.can_write_storage_object(bucket TEXT, obj_name TEXT)
 RETURNS BOOLEAN
 LANGUAGE plpgsql
 STABLE
@@ -900,24 +910,109 @@ SECURITY DEFINER
 SET search_path = public, extensions
 AS $$
 DECLARE
-  prefix TEXT;
+  p1 TEXT;
+  p2 TEXT;
+  p3 TEXT;
   fid UUID;
+  mid UUID;
 BEGIN
   IF public.is_app_admin() THEN
     RETURN TRUE;
   END IF;
 
-  IF public.current_user_role() <> 'kepala_keluarga' THEN
-    RETURN FALSE;
-  END IF;
-
-  prefix := split_part(COALESCE(obj_name, ''), '/', 1);
+  p1 := split_part(COALESCE(obj_name, ''), '/', 1);
   BEGIN
-    fid := prefix::uuid;
-    RETURN fid = public.current_user_family_id();
+    fid := p1::uuid;
   EXCEPTION WHEN OTHERS THEN
     RETURN FALSE;
   END;
+
+  IF fid <> public.current_user_family_id() THEN
+    RETURN FALSE;
+  END IF;
+
+  IF public.current_user_role() = 'kepala_keluarga' THEN
+    RETURN TRUE;
+  END IF;
+
+  -- Anggota biasa hanya boleh mengunggah/mengganti foto profil miliknya sendiri di folder family-photos/<family_id>/avatars/<member_id>/...
+  IF public.current_user_role() = 'anggota' AND bucket = 'family-photos' THEN
+    p2 := split_part(COALESCE(obj_name, ''), '/', 2);
+    p3 := split_part(COALESCE(obj_name, ''), '/', 3);
+    IF p2 <> 'avatars' THEN
+      RETURN FALSE;
+    END IF;
+    BEGIN
+      mid := p3::uuid;
+      RETURN mid IS NOT NULL AND mid = public.current_user_member_id();
+    EXCEPTION WHEN OTHERS THEN
+      RETURN FALSE;
+    END;
+  END IF;
+
+  RETURN FALSE;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.can_write_storage_object(obj_name TEXT)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+  SELECT public.can_write_storage_object('family-photos', obj_name);
+$$;
+
+-- Pembaruan foto profil mandiri (user hanya boleh memperbarui foto profil miliknya sendiri)
+CREATE OR REPLACE FUNCTION public.update_own_member_photo(p_photo_url TEXT DEFAULT NULL)
+RETURNS public.family_members
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  info RECORD;
+  clean_url TEXT;
+  updated_row public.family_members%ROWTYPE;
+BEGIN
+  SELECT * INTO info FROM public.current_session_info() LIMIT 1;
+  IF info IS NULL OR info.user_id IS NULL THEN
+    RAISE EXCEPTION 'Silakan login terlebih dahulu untuk mengubah foto profil Anda.';
+  END IF;
+
+  IF info.member_id IS NULL THEN
+    RAISE EXCEPTION 'Akun Anda belum terhubung dengan profil anggota pada pohon keluarga.';
+  END IF;
+
+  clean_url := NULLIF(trim(COALESCE(p_photo_url, '')), '');
+  IF clean_url IS NOT NULL THEN
+    IF char_length(clean_url) > 2000 OR clean_url !~* '^https?://' THEN
+      RAISE EXCEPTION 'URL foto profil tidak valid. Gunakan alamat http:// atau https:// yang sah.';
+    END IF;
+  END IF;
+
+  UPDATE public.family_members m
+  SET photo_url = clean_url
+  WHERE m.id = info.member_id
+    AND (info.role = 'admin' OR m.family_id = info.family_id)
+  RETURNING * INTO updated_row;
+
+  IF updated_row.id IS NULL THEN
+    RAISE EXCEPTION 'Profil anggota milik Anda tidak ditemukan pada keluarga aktif.';
+  END IF;
+
+  INSERT INTO public.family_activity_logs (family_id, actor_name, action_type, entity_type, entity_id, description)
+  VALUES (
+    updated_row.family_id,
+    info.full_name,
+    'update',
+    'member',
+    updated_row.id,
+    'Memperbarui foto profil pribadi: ' || updated_row.full_name
+  );
+
+  RETURN updated_row;
 END;
 $$;
 
@@ -1343,6 +1438,14 @@ BEGIN
     RAISE EXCEPTION 'Kepala Keluarga dan Anggota harus terhubung dengan salah satu keluarga.';
   END IF;
 
+  IF p_member_id IS NOT NULL AND p_role <> 'admin' THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM public.family_members WHERE id = p_member_id AND family_id = p_family_id
+    ) THEN
+      RAISE EXCEPTION 'Profil anggota yang ditautkan tidak berada pada keluarga yang dipilih.';
+    END IF;
+  END IF;
+
   IF p_id IS NULL THEN
     IF char_length(COALESCE(trim(p_password), '')) < 6 THEN
       RAISE EXCEPTION 'Kata sandi akun baru minimal 6 karakter.';
@@ -1672,6 +1775,9 @@ GRANT EXECUTE ON FUNCTION
   public.get_current_session(),
   public.switch_admin_family(UUID),
   public.logout_app_session(),
+  public.current_user_member_id(),
+  public.can_write_storage_object(TEXT, TEXT),
+  public.update_own_member_photo(TEXT),
   public.admin_list_users(),
   public.admin_upsert_user(UUID, TEXT, UUID, UUID, TEXT, TEXT, TEXT, TEXT, BOOLEAN),
   public.admin_delete_user(UUID),
@@ -2070,32 +2176,32 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'storage_public_insert_files') THEN
     CREATE POLICY "storage_public_insert_files" ON storage.objects
       FOR INSERT TO anon, authenticated
-      WITH CHECK (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(name));
+      WITH CHECK (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(bucket_id, name));
   ELSE
     ALTER POLICY "storage_public_insert_files" ON storage.objects
       TO anon, authenticated
-      WITH CHECK (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(name));
+      WITH CHECK (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(bucket_id, name));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'storage_public_update_files') THEN
     CREATE POLICY "storage_public_update_files" ON storage.objects
       FOR UPDATE TO anon, authenticated
-      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(name))
-      WITH CHECK (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(name));
+      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(bucket_id, name))
+      WITH CHECK (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(bucket_id, name));
   ELSE
     ALTER POLICY "storage_public_update_files" ON storage.objects
       TO anon, authenticated
-      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(name))
-      WITH CHECK (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(name));
+      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(bucket_id, name))
+      WITH CHECK (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(bucket_id, name));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'storage_public_delete_files') THEN
     CREATE POLICY "storage_public_delete_files" ON storage.objects
       FOR DELETE TO anon, authenticated
-      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(name));
+      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(bucket_id, name));
   ELSE
     ALTER POLICY "storage_public_delete_files" ON storage.objects
       TO anon, authenticated
-      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(name));
+      USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(bucket_id, name));
   END IF;
 END $$;

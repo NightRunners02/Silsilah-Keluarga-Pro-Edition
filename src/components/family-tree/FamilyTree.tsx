@@ -23,6 +23,7 @@ import { TreeControls } from './TreeControls';
 interface FamilyTreeProps {
   familyId: string | null;
   canEdit: boolean;
+  currentUserMemberId?: string | null;
   theme: ThemeMode;
   members: FamilyMember[];
   marriages: FamilyMarriage[];
@@ -38,7 +39,7 @@ interface FamilyTreeProps {
     target: FamilyMember
   ) => void;
   onAddFirstMember: () => void;
-  onDataChanged: () => void;
+  onMemberUpdated: (member: FamilyMember) => void;
   onNotify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
@@ -50,6 +51,7 @@ const nodeTypes: NodeTypes = {
 function FamilyTreeInner({
   familyId,
   canEdit,
+  currentUserMemberId = null,
   theme,
   members,
   marriages,
@@ -62,7 +64,7 @@ function FamilyTreeInner({
   onOpenFullProfile,
   onQuickAddRelation,
   onAddFirstMember,
-  onDataChanged,
+  onMemberUpdated,
   onNotify,
 }: FamilyTreeProps) {
   const { fitView, zoomIn, zoomOut, setCenter } = useReactFlow();
@@ -108,15 +110,6 @@ function FamilyTreeInner({
     });
   }, []);
 
-  const handleQuickAddChild = useCallback(
-    (memberId: string) => {
-      if (!canEdit) return;
-      const target = graph.membersMap.get(memberId);
-      if (target) onQuickAddRelation('child', target);
-    },
-    [canEdit, graph.membersMap, onQuickAddRelation]
-  );
-
   const { nodes, edges } = useMemo(
     () =>
       buildFamilyTreeElements({
@@ -130,11 +123,9 @@ function FamilyTreeInner({
         generationFilter,
         collapsedIds,
         customLabels,
-        canEdit,
         isDark,
         onOpenInfo: handleOpenInfo,
         onToggleCollapse: handleToggleCollapse,
-        onQuickAddChild: handleQuickAddChild,
       }),
     [
       members,
@@ -147,11 +138,9 @@ function FamilyTreeInner({
       generationFilter,
       collapsedIds,
       customLabels,
-      canEdit,
       isDark,
       handleOpenInfo,
       handleToggleCollapse,
-      handleQuickAddChild,
     ]
   );
 
@@ -167,7 +156,7 @@ function FamilyTreeInner({
     (memberId: string) => {
       const node = nodes.find((n) => n.id === memberId && n.type === 'familyNode');
       if (node) {
-        setCenter(node.position.x + 132, node.position.y + 78, {
+        setCenter(node.position.x + 132, node.position.y + 68, {
           zoom: 1,
           duration: 450,
         });
@@ -342,6 +331,9 @@ function FamilyTreeInner({
           onNodeClick={(_, node) => {
             if (node.type === 'familyNode') setSelectedMemberId(node.id);
           }}
+          onNodeDoubleClick={(_, node) => {
+            if (node.type === 'familyNode') handleOpenInfo(node.id);
+          }}
           onPaneClick={() => setSelectedMemberId(null)}
         >
           <Background
@@ -392,7 +384,8 @@ function FamilyTreeInner({
             </div>
           ) : (
             <div className="pointer-events-auto rounded-lg border border-[#E4DFD5] bg-white/90 px-3 py-1.5 text-[11px] text-[#526058] backdrop-blur-xs dark:border-[#2B3D33] dark:bg-[#15201A]/90 dark:text-[#9CB0A4]">
-              Klik kartu untuk menyorot hubungan · Klik ikon <strong className="text-[#1B3B2B] dark:text-[#9EDBBA]">ⓘ</strong> pada kartu mana saja untuk info lengkap
+              Klik kartu untuk menyorot · Klik dua kali atau ikon{' '}
+              <strong className="text-[#1B3B2B] dark:text-[#9EDBBA]">ⓘ</strong> untuk info & relasi
             </div>
           )}
         </div>
@@ -401,6 +394,7 @@ function FamilyTreeInner({
       <MemberInfoDrawer
         familyId={familyId}
         canEdit={canEdit}
+        currentUserMemberId={currentUserMemberId}
         headMemberId={headMemberId}
         kinship={drawerKinship}
         onClose={() => setDrawerMemberId(null)}
@@ -429,7 +423,7 @@ function FamilyTreeInner({
           setTimeout(() => focusViewportOnMember(id), 120);
         }}
         onQuickAddRelation={onQuickAddRelation}
-        onMemberUpdated={onDataChanged}
+        onMemberUpdated={onMemberUpdated}
         onNotify={onNotify}
       />
     </div>

@@ -11,6 +11,7 @@ interface SettingsProps {
   familyId: string | null;
   canManageSettings: boolean;
   settings: FamilySettings | null;
+  onSettingsUpdated?: (saved: FamilySettings) => void;
   onDataChanged: () => void;
   onNotify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
@@ -19,6 +20,7 @@ export function Settings({
   familyId,
   canManageSettings,
   settings,
+  onSettingsUpdated,
   onDataChanged,
   onNotify,
 }: SettingsProps) {
@@ -30,6 +32,7 @@ export function Settings({
   const [generationLabels, setGenerationLabels] = useState<Record<string, string>>(
     DEFAULT_GENERATION_LABELS
   );
+
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -53,12 +56,13 @@ export function Settings({
     setUploadingLogo(true);
     try {
       const { url } = await uploadFileToSupabase('family-photos', file, 'logo', familyId);
-      await updateFamilySettings(familyId, settings?.id || null, {
+      const saved = await updateFamilySettings(familyId, settings?.id || null, {
         family_name: familyName.trim() || settings?.family_name || 'Silsilah Keluarga Besar',
         logo_url: url,
       });
       setLogoUrl(url);
       setLogoLoadError(false);
+      onSettingsUpdated?.(saved);
       onDataChanged();
       onNotify('success', 'Logo / lambang keluarga berhasil diunggah dan disimpan ke database.');
     } catch (err) {
@@ -73,12 +77,13 @@ export function Settings({
     if (!logoUrl || !canManageSettings || !familyId) return;
     setUploadingLogo(true);
     try {
-      await updateFamilySettings(familyId, settings?.id || null, {
+      const saved = await updateFamilySettings(familyId, settings?.id || null, {
         family_name: familyName.trim() || settings?.family_name || 'Silsilah Keluarga Besar',
         logo_url: null,
       });
       setLogoUrl('');
       setLogoLoadError(false);
+      onSettingsUpdated?.(saved);
       onDataChanged();
       onNotify('info', 'Logo keluarga berhasil dihapus.');
     } catch (err) {
@@ -95,16 +100,18 @@ export function Settings({
       onNotify('error', 'Nama keluarga tidak boleh kosong.');
       return;
     }
+
     setSaving(true);
     try {
-      await updateFamilySettings(familyId, settings?.id || null, {
+      const saved = await updateFamilySettings(familyId, settings?.id || null, {
         family_name: familyName.trim(),
         description: description.trim() || null,
         logo_url: logoUrl.trim() || null,
         access_mode: accessMode,
         generation_labels: generationLabels,
       });
-      onNotify('success', 'Pengaturan silsilah keluarga berhasil disimpan.');
+      onSettingsUpdated?.(saved);
+      onNotify('success', 'Pengaturan silsilah berhasil disimpan.');
       onDataChanged();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Gagal menyimpan pengaturan.');
@@ -120,7 +127,7 @@ export function Settings({
           Pengaturan Silsilah & Keamanan Database
         </h2>
         <p className="text-xs text-[#526058] dark:text-[#9CB0A4]">
-          Identitas keluarga besar, label generasi, mode privasi pohon keluarga, dan aturan isolasi Row Level Security (RLS) Supabase.
+          Identitas keluarga besar, label generasi, mode privasi pohon keluarga, dan kebijakan akses Row Level Security (RLS) Supabase.
         </p>
       </div>
 
@@ -135,7 +142,7 @@ export function Settings({
 
       <form
         onSubmit={handleSave}
-        className="space-y-5 rounded-xl border border-[#E4DFD5] bg-white p-6 dark:border-[#24362C] dark:bg-[#15201A]"
+        className="space-y-6 rounded-xl border border-[#E4DFD5] bg-white p-6 dark:border-[#24362C] dark:bg-[#15201A]"
       >
         <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
           <div className="flex flex-col items-center gap-2 sm:w-36 shrink-0">
@@ -295,7 +302,7 @@ export function Settings({
           Aplikasi terhubung secara realtime ke{' '}
           <span className="font-mono text-[#1A241E] dark:text-[#ECF1EE]">{SUPABASE_URL}</span> dan diverifikasi langsung oleh fungsi RLS PostgreSQL melalui header sesi{' '}
           <span className="font-mono text-[#1A241E] dark:text-[#ECF1EE]">x-silsilah-token</span>. Setiap data dipisahkan secara ketat menggunakan{' '}
-          <span className="font-mono text-[#1A241E] dark:text-[#ECF1EE]">family_id</span>.
+          <span className="font-mono text-[#1A241E] dark:text-[#ECF1EE]">family_id</span>, sementara background kartu Family Tree otomatis mengikuti foto profil masing-masing anggota.
         </p>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3 text-xs">
           <div className="rounded-lg border border-[#EAE5DC] bg-[#FAF7F0] p-4 dark:border-[#283B31] dark:bg-[#1A2720]">
@@ -315,7 +322,7 @@ export function Settings({
               3. Anggota & Pengunjung
             </p>
             <p className="mt-1 text-[#526058] dark:text-[#9CB0A4] leading-relaxed">
-              Hanya memiliki izin baca (`SELECT`) terhadap pohon keluarganya sendiri dan ditolak di tingkat database saat mencoba menambah, mengubah, atau menghapus data.
+              Memiliki akses baca (`SELECT`) terhadap pohon keluarganya sendiri. Anggota yang tertaut ke profil pribadinya dapat mengganti foto profilnya sendiri secara mandiri.
             </p>
           </div>
         </div>
