@@ -72,8 +72,6 @@ export function MemberFormModal({
   const [achievements, setAchievements] = useState('');
   const [notes, setNotes] = useState('');
   const [photoUrl, setPhotoUrl] = useState('');
-  const [customGeneration, setCustomGeneration] = useState<string>('');
-
   const [fatherId, setFatherId] = useState('');
   const [motherId, setMotherId] = useState('');
   const [spouseId, setSpouseId] = useState('');
@@ -126,9 +124,12 @@ export function MemberFormModal({
       setAchievements(editMember.achievements || '');
       setNotes(editMember.notes || '');
       setPhotoUrl(editMember.photo_url || '');
-      setCustomGeneration(editMember.custom_generation ? String(editMember.custom_generation) : '');
-      setFatherId('');
-      setMotherId('');
+
+      const bioParents = Array.from(graph.bioParentsOf.get(editMember.id) || []);
+      const fInit = editMember.father_id || bioParents.find((id) => graph.membersMap.get(id)?.gender === 'male') || '';
+      const mInit = editMember.mother_id || bioParents.find((id) => graph.membersMap.get(id)?.gender === 'female') || '';
+      setFatherId(fInit);
+      setMotherId(mInit);
       setSpouseId('');
     } else {
       baselineMemberRef.current = null;
@@ -157,7 +158,6 @@ export function MemberFormModal({
       setAchievements('');
       setNotes('');
       setPhotoUrl('');
-      setCustomGeneration('');
 
       if (presetRelation?.relationRole === 'child') {
         const target = presetRelation.targetMember;
@@ -215,7 +215,6 @@ export function MemberFormModal({
     achievements,
     notes,
     photo_url: photoUrl,
-    custom_generation: customGeneration,
   };
 
   const handlePhotoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -300,7 +299,6 @@ export function MemberFormModal({
 
     setSaving(true);
     try {
-      const genNum = customGeneration.trim() ? Number(customGeneration) : null;
       const payload = {
         full_name: fullName.trim(),
         nickname: nickname.trim() || null,
@@ -321,7 +319,8 @@ export function MemberFormModal({
         achievements: achievements.trim() || null,
         notes: notes.trim() || null,
         photo_url: photoUrl.trim() || null,
-        custom_generation: genNum,
+        father_id: fatherId || null,
+        mother_id: motherId || null,
       };
 
       const created = await createFamilyMember(familyId, payload);
@@ -659,23 +658,6 @@ export function MemberFormModal({
                   </div>
                 </>
               )}
-              <div>
-                <label className="block text-xs font-medium text-[#49574F] dark:text-[#B9CBC0]">
-                  Penyesuaian Nomor Generasi (Opsional)
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={30}
-                  value={customGeneration}
-                  onChange={(e) => {
-                    setCustomGeneration(e.target.value);
-                    clearConfirmOnChange();
-                  }}
-                  placeholder="Otomatis dari relasi jika dikosongkan"
-                  className={`${inputCls} tabular-nums`}
-                />
-              </div>
             </div>
           </div>
 

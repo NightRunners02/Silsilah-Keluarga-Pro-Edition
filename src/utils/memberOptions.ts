@@ -82,7 +82,6 @@ export interface MemberFormDraft {
   achievements: string;
   notes: string;
   photo_url: string;
-  custom_generation: string;
 }
 
 export type MemberUpdatePatch = Partial<
@@ -110,6 +109,12 @@ const FIELD_LABELS: Record<keyof MemberUpdatePatch, string> = {
   notes: 'Catatan Keluarga',
   photo_url: 'Foto Profil',
   custom_generation: 'Nomor Generasi',
+  father_id: 'Ayah Biologis',
+  mother_id: 'Ibu Biologis',
+  generation_number: 'Nomor Generasi',
+  generation_conflict: 'Konflik Generasi',
+  generation_conflict_note: 'Catatan Konflik Generasi',
+  marital_status: 'Status Pernikahan',
 };
 
 function normText(v: string | null | undefined): string | null {
@@ -163,14 +168,6 @@ export function validateMemberDraft(draft: MemberFormDraft): string | null {
   const cleanPhoto = draft.photo_url.trim();
   if (cleanPhoto && !isSafeHttpUrl(cleanPhoto)) {
     return 'URL foto harus berupa tautan http:// atau https:// yang valid.';
-  }
-
-  const cleanGen = draft.custom_generation.trim();
-  if (cleanGen) {
-    const genNum = Number(cleanGen);
-    if (!Number.isInteger(genNum) || genNum < 1 || genNum > 30) {
-      return 'Nomor generasi harus berupa bilangan bulat antara 1 sampai 30.';
-    }
   }
 
   return null;
@@ -261,16 +258,6 @@ export function buildMemberDiffPatch(
   checkText('achievements', draft.achievements, original.achievements);
   checkText('notes', draft.notes, original.notes);
   checkText('photo_url', draft.photo_url, original.photo_url);
-
-  if (draft.custom_generation !== undefined) {
-    const trimmed = draft.custom_generation.trim();
-    const nextGen = trimmed ? Number(trimmed) : null;
-    const origGen = original.custom_generation ?? null;
-    if (nextGen !== origGen) {
-      patch.custom_generation = nextGen;
-      changedLabels.push(FIELD_LABELS.custom_generation);
-    }
-  }
 
   return { patch, changedLabels };
 }

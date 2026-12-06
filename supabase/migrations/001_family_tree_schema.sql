@@ -122,7 +122,40 @@ ALTER TABLE public.family_members ADD COLUMN IF NOT EXISTS achievements TEXT;
 ALTER TABLE public.family_members ADD COLUMN IF NOT EXISTS notes TEXT;
 ALTER TABLE public.family_members ADD COLUMN IF NOT EXISTS photo_url TEXT;
 ALTER TABLE public.family_members ADD COLUMN IF NOT EXISTS custom_generation INTEGER;
+ALTER TABLE public.family_members ADD COLUMN IF NOT EXISTS father_id UUID REFERENCES public.family_members(id) ON DELETE SET NULL;
+ALTER TABLE public.family_members ADD COLUMN IF NOT EXISTS mother_id UUID REFERENCES public.family_members(id) ON DELETE SET NULL;
+ALTER TABLE public.family_members ADD COLUMN IF NOT EXISTS generation_number INTEGER;
+ALTER TABLE public.family_members ADD COLUMN IF NOT EXISTS generation_conflict BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.family_members ADD COLUMN IF NOT EXISTS generation_conflict_note TEXT;
+ALTER TABLE public.family_members ADD COLUMN IF NOT EXISTS marital_status TEXT NOT NULL DEFAULT 'unmarried';
 ALTER TABLE public.family_members ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'public.family_members'::regclass
+      AND conname = 'chk_family_members_marital_status'
+  ) THEN
+    ALTER TABLE public.family_members
+      ADD CONSTRAINT chk_family_members_marital_status CHECK (
+        marital_status IN ('unmarried', 'married', 'divorced', 'widowed', 'separated')
+      );
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'public.family_members'::regclass
+      AND conname = 'chk_family_members_diff_parents'
+  ) THEN
+    ALTER TABLE public.family_members
+      ADD CONSTRAINT chk_family_members_diff_parents CHECK (
+        (father_id IS NULL OR father_id <> id)
+        AND (mother_id IS NULL OR mother_id <> id)
+        AND (father_id IS NULL OR mother_id IS NULL OR father_id <> mother_id)
+      );
+  END IF;
+END $$;
 
 UPDATE public.family_members
 SET family_id = (SELECT id FROM public.families ORDER BY is_default DESC, created_at ASC LIMIT 1)
@@ -133,6 +166,10 @@ CREATE INDEX IF NOT EXISTS idx_family_members_full_name ON public.family_members
 CREATE INDEX IF NOT EXISTS idx_family_members_birth_date ON public.family_members (birth_date);
 CREATE INDEX IF NOT EXISTS idx_family_members_gender ON public.family_members (gender);
 CREATE INDEX IF NOT EXISTS idx_family_members_is_alive ON public.family_members (is_alive);
+CREATE INDEX IF NOT EXISTS idx_family_members_father_id ON public.family_members (father_id);
+CREATE INDEX IF NOT EXISTS idx_family_members_mother_id ON public.family_members (mother_id);
+CREATE INDEX IF NOT EXISTS idx_family_members_generation_number ON public.family_members (generation_number);
+CREATE INDEX IF NOT EXISTS idx_family_members_marital_status ON public.family_members (marital_status);
 
 CREATE OR REPLACE TRIGGER trg_family_members_updated_at
   BEFORE UPDATE ON public.family_members
@@ -605,7 +642,8 @@ AS $$
 DECLARE
   f1 UUID;
   f2 UUID;
-  existing_id UUID;
+  active_existing_id UUID;
+  bio_conflict BOOLEAN;
 BEGIN
   SELECT family_id INTO f1 FROM public.family_members WHERE id = NEW.person_one_id;
   SELECT family_id INTO f2 FROM public.family_members WHERE id = NEW.person_two_id;
@@ -614,17 +652,43 @@ BEGIN
   END IF;
   NEW.family_id := f1;
 
-  -- Cegah duplikasi catatan pernikahan pasangan yang sama (termasuk arah terbalik) tanpa menyentuh data lama
-  SELECT mr.id INTO existing_id
-  FROM public.family_marriages mr
-  WHERE mr.family_id = f1
-    AND mr.id <> COALESCE(NEW.id, '00000000-0000-0000-0000-000000000000'::uuid)
-    AND LEAST(mr.person_one_id, mr.person_two_id) = LEAST(NEW.person_one_id, NEW.person_two_id)
-    AND GREATEST(mr.person_one_id, mr.person_two_id) = GREATEST(NEW.person_one_id, NEW.person_two_id)
-  LIMIT 1;
+  -- Cegah pernikahan antara orang tua dan anak kandung
+  SELECT EXISTS (
+    SELECT 1 FROM public.family_members m
+    WHERE m.family_id = f1
+      AND (
+        (m.id = NEW.person_one_id AND (m.father_id = NEW.person_two_id OR m.mother_id = NEW.person_two_id))
+        OR (m.id = NEW.person_two_id AND (m.father_id = NEW.person_one_id OR m.mother_id = NEW.person_one_id))
+      )
+    UNION ALL
+    SELECT 1 FROM public.family_relationships r
+    WHERE r.family_id = f1
+      AND r.relationship_type IN ('father', 'mother', 'parent', 'child', 'son', 'daughter')
+      AND (
+        (r.person_id = NEW.person_one_id AND r.related_person_id = NEW.person_two_id)
+        OR (r.person_id = NEW.person_two_id AND r.related_person_id = NEW.person_one_id)
+      )
+  ) INTO bio_conflict;
 
-  IF existing_id IS NOT NULL THEN
-    RAISE EXCEPTION 'Catatan pernikahan untuk pasangan ini sudah terdaftar. Perbarui status atau detail pada catatan yang sudah ada.';
+  IF bio_conflict THEN
+    RAISE EXCEPTION 'Pernikahan ditolak: anggota dengan hubungan orang tua dan anak biologis tidak dapat dicatat sebagai pasangan.';
+  END IF;
+
+  -- Izinkan beberapa riwayat pernikahan (misal setelah cerai hidup/cerai mati/berpisah),
+  -- namun cegah dua status 'married' aktif secara bersamaan untuk pasangan yang sama.
+  IF NEW.marriage_status = 'married' THEN
+    SELECT mr.id INTO active_existing_id
+    FROM public.family_marriages mr
+    WHERE mr.family_id = f1
+      AND mr.id <> COALESCE(NEW.id, '00000000-0000-0000-0000-000000000000'::uuid)
+      AND mr.marriage_status = 'married'
+      AND LEAST(mr.person_one_id, mr.person_two_id) = LEAST(NEW.person_one_id, NEW.person_two_id)
+      AND GREATEST(mr.person_one_id, mr.person_two_id) = GREATEST(NEW.person_one_id, NEW.person_two_id)
+    LIMIT 1;
+
+    IF active_existing_id IS NOT NULL THEN
+      RAISE EXCEPTION 'Pasangan ini sudah memiliki catatan pernikahan aktif (Menikah). Ubah status catatan yang ada atau catat riwayat baru setelah pernikahan sebelumnya berakhir.';
+    END IF;
   END IF;
 
   RETURN NEW;
@@ -2566,3 +2630,701 @@ BEGIN
       USING (bucket_id IN ('family-photos', 'family-gallery', 'family-documents') AND public.can_write_storage_object(bucket_id, name));
   END IF;
 END $$;
+
+-- ============================================================================
+-- 12. OTOMATISASI RELASI KEKERABATAN, GENERASI BIOLOGIS & STATUS PERNIKAHAN
+-- ============================================================================
+
+-- Tabel materialisasi relasi otomatis (read-only bagi anggota, disinkronkan oleh trigger/RPC)
+CREATE TABLE IF NOT EXISTS public.family_derived_relationships (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  family_id UUID NOT NULL REFERENCES public.families(id) ON DELETE CASCADE,
+  member_id UUID NOT NULL REFERENCES public.family_members(id) ON DELETE CASCADE,
+  related_member_id UUID NOT NULL REFERENCES public.family_members(id) ON DELETE CASCADE,
+  relationship_type TEXT NOT NULL,
+  relationship_label TEXT NOT NULL,
+  relationship_side TEXT NOT NULL DEFAULT 'neutral' CHECK (
+    relationship_side IN ('paternal', 'maternal', 'both', 'neutral')
+  ),
+  relationship_category TEXT NOT NULL DEFAULT 'biological' CHECK (
+    relationship_category IN ('biological', 'marriage', 'adoptive', 'step', 'guardian', 'foster', 'extended', 'custom')
+  ),
+  depth INTEGER NOT NULL DEFAULT 1,
+  is_auto BOOLEAN NOT NULL DEFAULT TRUE,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT chk_derived_no_self CHECK (member_id <> related_member_id),
+  CONSTRAINT uq_family_derived_rel UNIQUE (family_id, member_id, related_member_id, relationship_type)
+);
+
+ALTER TABLE public.family_derived_relationships ENABLE ROW LEVEL SECURITY;
+
+CREATE INDEX IF NOT EXISTS idx_derived_rel_family_id ON public.family_derived_relationships (family_id);
+CREATE INDEX IF NOT EXISTS idx_derived_rel_member_id ON public.family_derived_relationships (member_id);
+CREATE INDEX IF NOT EXISTS idx_derived_rel_related_id ON public.family_derived_relationships (related_member_id);
+
+GRANT SELECT ON public.family_derived_relationships TO anon, authenticated;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'family_derived_relationships' AND policyname = 'rbac_select_derived_relationships') THEN
+    CREATE POLICY "rbac_select_derived_relationships" ON public.family_derived_relationships
+      FOR SELECT TO anon, authenticated USING (public.can_read_family(family_id));
+  ELSE
+    ALTER POLICY "rbac_select_derived_relationships" ON public.family_derived_relationships
+      TO anon, authenticated USING (public.can_read_family(family_id));
+  END IF;
+END $$;
+
+-- Backfill aman father_id & mother_id dari family_relationships yang sudah ada (tanpa menghapus data)
+UPDATE public.family_members child_m
+SET father_id = COALESCE(
+  child_m.father_id,
+  (
+    SELECT r.person_id
+    FROM public.family_relationships r
+    INNER JOIN public.family_members pm ON pm.id = r.person_id
+    WHERE r.related_person_id = child_m.id
+      AND r.family_id = child_m.family_id
+      AND (r.relationship_type = 'father' OR (r.relationship_type = 'parent' AND pm.gender = 'male'))
+    ORDER BY r.created_at ASC
+    LIMIT 1
+  ),
+  (
+    SELECT r.related_person_id
+    FROM public.family_relationships r
+    INNER JOIN public.family_members pm ON pm.id = r.related_person_id
+    WHERE r.person_id = child_m.id
+      AND r.family_id = child_m.family_id
+      AND r.relationship_type IN ('child', 'son', 'daughter')
+      AND pm.gender = 'male'
+    ORDER BY r.created_at ASC
+    LIMIT 1
+  )
+),
+mother_id = COALESCE(
+  child_m.mother_id,
+  (
+    SELECT r.person_id
+    FROM public.family_relationships r
+    INNER JOIN public.family_members pm ON pm.id = r.person_id
+    WHERE r.related_person_id = child_m.id
+      AND r.family_id = child_m.family_id
+      AND (r.relationship_type = 'mother' OR (r.relationship_type = 'parent' AND pm.gender = 'female'))
+    ORDER BY r.created_at ASC
+    LIMIT 1
+  ),
+  (
+    SELECT r.related_person_id
+    FROM public.family_relationships r
+    INNER JOIN public.family_members pm ON pm.id = r.related_person_id
+    WHERE r.person_id = child_m.id
+      AND r.family_id = child_m.family_id
+      AND r.relationship_type IN ('child', 'son', 'daughter')
+      AND pm.gender = 'female'
+    ORDER BY r.created_at ASC
+    LIMIT 1
+  )
+)
+WHERE child_m.father_id IS NULL OR child_m.mother_id IS NULL;
+
+-- Validasi father_id / mother_id pada family_members agar bebas siklus & lintas keluarga
+CREATE OR REPLACE FUNCTION public.validate_member_parents()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  f_fam UUID;
+  m_fam UUID;
+  has_cycle BOOLEAN;
+  has_spouse_conflict BOOLEAN;
+BEGIN
+  IF NEW.father_id = NEW.id OR NEW.mother_id = NEW.id THEN
+    RAISE EXCEPTION 'Anggota tidak dapat ditetapkan sebagai orang tua bagi dirinya sendiri.';
+  END IF;
+
+  IF NEW.father_id IS NOT NULL AND NEW.mother_id IS NOT NULL AND NEW.father_id = NEW.mother_id THEN
+    RAISE EXCEPTION 'Ayah biologis dan Ibu biologis harus merupakan dua anggota yang berbeda.';
+  END IF;
+
+  IF NEW.father_id IS NOT NULL THEN
+    SELECT family_id INTO f_fam FROM public.family_members WHERE id = NEW.father_id;
+    IF f_fam IS NULL OR f_fam <> NEW.family_id THEN
+      RAISE EXCEPTION 'Ayah biologis harus berasal dari pohon keluarga yang sama.';
+    END IF;
+  END IF;
+
+  IF NEW.mother_id IS NOT NULL THEN
+    SELECT family_id INTO m_fam FROM public.family_members WHERE id = NEW.mother_id;
+    IF m_fam IS NULL OR m_fam <> NEW.family_id THEN
+      RAISE EXCEPTION 'Ibu biologis harus berasal dari pohon keluarga yang sama.';
+    END IF;
+  END IF;
+
+  IF NEW.father_id IS NOT NULL OR NEW.mother_id IS NOT NULL THEN
+    SELECT EXISTS (
+      SELECT 1 FROM public.family_marriages mr
+      WHERE mr.family_id = NEW.family_id
+        AND (
+          (mr.person_one_id = NEW.id AND mr.person_two_id IN (NEW.father_id, NEW.mother_id))
+          OR (mr.person_two_id = NEW.id AND mr.person_one_id IN (NEW.father_id, NEW.mother_id))
+        )
+    ) INTO has_spouse_conflict;
+
+    IF has_spouse_conflict THEN
+      RAISE EXCEPTION 'Pasangan pernikahan tidak dapat ditetapkan sebagai orang tua biologis.';
+    END IF;
+
+    IF TG_OP = 'UPDATE' THEN
+      WITH RECURSIVE bio_anc AS (
+        SELECT p_id AS anc_id
+        FROM (VALUES (NEW.father_id), (NEW.mother_id)) AS v(p_id)
+        WHERE p_id IS NOT NULL
+        UNION
+        SELECT parent_id
+        FROM (
+          SELECT fm.father_id AS parent_id, fm.id AS child_id
+          FROM public.family_members fm WHERE fm.family_id = NEW.family_id AND fm.father_id IS NOT NULL
+          UNION ALL
+          SELECT fm.mother_id AS parent_id, fm.id AS child_id
+          FROM public.family_members fm WHERE fm.family_id = NEW.family_id AND fm.mother_id IS NOT NULL
+          UNION ALL
+          SELECT r.person_id AS parent_id, r.related_person_id AS child_id
+          FROM public.family_relationships r
+          WHERE r.family_id = NEW.family_id AND r.relationship_type IN ('father', 'mother', 'parent')
+        ) edges
+        INNER JOIN bio_anc a ON edges.child_id = a.anc_id
+      )
+      SELECT EXISTS (SELECT 1 FROM bio_anc WHERE anc_id = NEW.id) INTO has_cycle;
+
+      IF has_cycle THEN
+        RAISE EXCEPTION 'Penetapan orang tua ditolak karena membentuk siklus keturunan melingkar.';
+      END IF;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE TRIGGER trg_validate_member_parents
+  BEFORE INSERT OR UPDATE OF father_id, mother_id, family_id ON public.family_members
+  FOR EACH ROW EXECUTE FUNCTION public.validate_member_parents();
+
+-- Fungsi rekalkulasi seluruh relasi turunan, generasi biologis, deteksi konflik, dan status pernikahan
+CREATE OR REPLACE FUNCTION public.recalculate_family_kinship_and_generations(p_family_id UUID)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_already TEXT;
+BEGIN
+  IF p_family_id IS NULL THEN
+    RETURN;
+  END IF;
+
+  v_already := current_setting('app.recalc_running', true);
+  IF v_already = 'on' THEN
+    RETURN;
+  END IF;
+
+  PERFORM set_config('app.recalc_running', 'on', true);
+
+  BEGIN
+    CREATE TEMP TABLE IF NOT EXISTS _tmp_bio_edges (
+      parent_id UUID NOT NULL,
+      child_id UUID NOT NULL,
+      PRIMARY KEY (parent_id, child_id)
+    ) ON COMMIT DROP;
+    TRUNCATE TABLE _tmp_bio_edges;
+
+    CREATE TEMP TABLE IF NOT EXISTS _tmp_spouses (
+      a_id UUID NOT NULL,
+      b_id UUID NOT NULL,
+      PRIMARY KEY (a_id, b_id)
+    ) ON COMMIT DROP;
+    TRUNCATE TABLE _tmp_spouses;
+
+    CREATE TEMP TABLE IF NOT EXISTS _tmp_gen_levels (
+      member_id UUID PRIMARY KEY,
+      lvl INTEGER NOT NULL
+    ) ON COMMIT DROP;
+    TRUNCATE TABLE _tmp_gen_levels;
+
+    -- 1. Kumpulkan semua hubungan orang tua -> anak biologis
+    INSERT INTO _tmp_bio_edges (parent_id, child_id)
+    SELECT DISTINCT parent_id, child_id
+    FROM (
+      SELECT fm.father_id AS parent_id, fm.id AS child_id
+      FROM public.family_members fm
+      WHERE fm.family_id = p_family_id AND fm.father_id IS NOT NULL
+      UNION ALL
+      SELECT fm.mother_id AS parent_id, fm.id AS child_id
+      FROM public.family_members fm
+      WHERE fm.family_id = p_family_id AND fm.mother_id IS NOT NULL
+      UNION ALL
+      SELECT r.person_id AS parent_id, r.related_person_id AS child_id
+      FROM public.family_relationships r
+      WHERE r.family_id = p_family_id
+        AND r.relationship_type IN ('father', 'mother', 'parent')
+      UNION ALL
+      SELECT r.related_person_id AS parent_id, r.person_id AS child_id
+      FROM public.family_relationships r
+      WHERE r.family_id = p_family_id
+        AND r.relationship_type IN ('child', 'son', 'daughter')
+    ) raw_bio
+    WHERE parent_id <> child_id
+      AND EXISTS (SELECT 1 FROM public.family_members m WHERE m.id = parent_id AND m.family_id = p_family_id)
+      AND EXISTS (SELECT 1 FROM public.family_members m WHERE m.id = child_id AND m.family_id = p_family_id)
+    ON CONFLICT DO NOTHING;
+
+    -- 2. Kumpulkan seluruh ikatan pasangan simetris
+    INSERT INTO _tmp_spouses (a_id, b_id)
+    SELECT DISTINCT s1, s2
+    FROM (
+      SELECT mr.person_one_id AS s1, mr.person_two_id AS s2
+      FROM public.family_marriages mr
+      WHERE mr.family_id = p_family_id
+      UNION ALL
+      SELECT mr.person_two_id AS s1, mr.person_one_id AS s2
+      FROM public.family_marriages mr
+      WHERE mr.family_id = p_family_id
+      UNION ALL
+      SELECT r.person_id AS s1, r.related_person_id AS s2
+      FROM public.family_relationships r
+      WHERE r.family_id = p_family_id AND r.relationship_type IN ('spouse', 'husband', 'wife')
+      UNION ALL
+      SELECT r.related_person_id AS s1, r.person_id AS s2
+      FROM public.family_relationships r
+      WHERE r.family_id = p_family_id AND r.relationship_type IN ('spouse', 'husband', 'wife')
+    ) sp
+    WHERE s1 <> s2
+      AND EXISTS (SELECT 1 FROM public.family_members m WHERE m.id = s1 AND m.family_id = p_family_id)
+      AND EXISTS (SELECT 1 FROM public.family_members m WHERE m.id = s2 AND m.family_id = p_family_id)
+    ON CONFLICT DO NOTHING;
+
+    -- 3. Hitung generasi biologis secara topologis (akar = Gen 1, anak = ayah/ibu + 1)
+    INSERT INTO _tmp_gen_levels (member_id, lvl)
+    SELECT fm.id, 1
+    FROM public.family_members fm
+    WHERE fm.family_id = p_family_id
+      AND NOT EXISTS (SELECT 1 FROM _tmp_bio_edges e WHERE e.child_id = fm.id)
+      AND (
+        EXISTS (SELECT 1 FROM _tmp_bio_edges e WHERE e.parent_id = fm.id)
+        OR EXISTS (SELECT 1 FROM _tmp_spouses sp WHERE sp.a_id = fm.id)
+      );
+
+    -- Propagasi berulang (maks 30 kedalaman generasi)
+    FOR i IN 1..30 LOOP
+      INSERT INTO _tmp_gen_levels (member_id, lvl)
+      SELECT e.child_id, MAX(g.lvl) + 1
+      FROM _tmp_bio_edges e
+      INNER JOIN _tmp_gen_levels g ON g.member_id = e.parent_id
+      GROUP BY e.child_id
+      ON CONFLICT (member_id) DO UPDATE
+      SET lvl = GREATEST(_tmp_gen_levels.lvl, EXCLUDED.lvl)
+      WHERE _tmp_gen_levels.lvl < EXCLUDED.lvl;
+
+      -- Selaraskan pasangan yang belum memiliki level dari pasangannya
+      INSERT INTO _tmp_gen_levels (member_id, lvl)
+      SELECT sp.b_id, g.lvl
+      FROM _tmp_spouses sp
+      INNER JOIN _tmp_gen_levels g ON g.member_id = sp.a_id
+      WHERE NOT EXISTS (SELECT 1 FROM _tmp_bio_edges e WHERE e.child_id = sp.b_id)
+      ON CONFLICT (member_id) DO NOTHING;
+
+      -- Propagasi balik bila salah satu pasangan punya orang tua di komponen terhubung
+      INSERT INTO _tmp_gen_levels (member_id, lvl)
+      SELECT sp.b_id, g.lvl
+      FROM _tmp_spouses sp
+      INNER JOIN _tmp_gen_levels g ON g.member_id = sp.a_id
+      WHERE EXISTS (SELECT 1 FROM _tmp_bio_edges e WHERE e.child_id = sp.b_id)
+      ON CONFLICT (member_id) DO UPDATE
+      SET lvl = GREATEST(_tmp_gen_levels.lvl, EXCLUDED.lvl)
+      WHERE _tmp_gen_levels.lvl < EXCLUDED.lvl;
+    END LOOP;
+
+    -- Perbarui generasi, status konflik orang tua berbeda generasi, & status pernikahan di family_members
+    UPDATE public.family_members fm
+    SET
+      generation_number = computed.next_gen,
+      generation_conflict = computed.has_conflict,
+      generation_conflict_note = computed.conflict_note,
+      marital_status = computed.next_marital
+    FROM (
+      SELECT
+        m.id AS target_id,
+        gl.lvl AS next_gen,
+        COALESCE(conf.has_diff, FALSE) AS has_conflict,
+        conf.note AS conflict_note,
+        COALESCE(ms.derived_status, 'unmarried') AS next_marital
+      FROM public.family_members m
+      LEFT JOIN _tmp_gen_levels gl ON gl.member_id = m.id
+      LEFT JOIN LATERAL (
+        SELECT
+          COUNT(DISTINCT pg.lvl) > 1 AS has_diff,
+          CASE
+            WHEN COUNT(DISTINCT pg.lvl) > 1 THEN
+              'Orang tua biologis berada pada generasi berbeda (' ||
+              string_agg(DISTINCT (pm.full_name || ': Gen ' || pg.lvl), ' vs ' ORDER BY (pm.full_name || ': Gen ' || pg.lvl)) ||
+              '). Harap periksa keterkaitan orang tua.'
+            ELSE NULL
+          END AS note
+        FROM _tmp_bio_edges pe
+        INNER JOIN _tmp_gen_levels pg ON pg.member_id = pe.parent_id
+        INNER JOIN public.family_members pm ON pm.id = pe.parent_id
+        WHERE pe.child_id = m.id
+      ) conf ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT
+          CASE
+            WHEN EXISTS (
+              SELECT 1 FROM public.family_marriages mr
+              WHERE mr.family_id = p_family_id
+                AND (mr.person_one_id = m.id OR mr.person_two_id = m.id)
+                AND mr.marriage_status = 'married'
+            ) THEN 'married'
+            WHEN EXISTS (
+              SELECT 1 FROM public.family_marriages mr
+              WHERE mr.family_id = p_family_id
+                AND (mr.person_one_id = m.id OR mr.person_two_id = m.id)
+            ) THEN (
+              SELECT mr2.marriage_status
+              FROM public.family_marriages mr2
+              WHERE mr2.family_id = p_family_id
+                AND (mr2.person_one_id = m.id OR mr2.person_two_id = m.id)
+              ORDER BY COALESCE(mr2.divorce_date, mr2.marriage_date, mr2.created_at::date) DESC, mr2.updated_at DESC
+              LIMIT 1
+            )
+            WHEN EXISTS (
+              SELECT 1 FROM public.family_relationships r
+              WHERE r.family_id = p_family_id
+                AND r.relationship_type IN ('spouse', 'husband', 'wife')
+                AND (r.person_id = m.id OR r.related_person_id = m.id)
+            ) THEN 'married'
+            ELSE 'unmarried'
+          END AS derived_status
+      ) ms ON TRUE
+      WHERE m.family_id = p_family_id
+    ) computed
+    WHERE fm.id = computed.target_id
+      AND (
+        fm.generation_number IS DISTINCT FROM computed.next_gen
+        OR fm.generation_conflict IS DISTINCT FROM computed.has_conflict
+        OR fm.generation_conflict_note IS DISTINCT FROM computed.conflict_note
+        OR fm.marital_status IS DISTINCT FROM computed.next_marital
+      );
+
+    -- 4. Bangun ulang tabel family_derived_relationships tanpa duplikasi
+    DELETE FROM public.family_derived_relationships WHERE family_id = p_family_id;
+
+    -- Orang tua biologis
+    INSERT INTO public.family_derived_relationships (
+      family_id, member_id, related_member_id, relationship_type, relationship_label, relationship_side, relationship_category, depth
+    )
+    SELECT
+      p_family_id, e.child_id, e.parent_id,
+      CASE WHEN pm.gender = 'male' THEN 'father' WHEN pm.gender = 'female' THEN 'mother' ELSE 'parent' END,
+      CASE WHEN pm.gender = 'male' THEN 'Ayah' WHEN pm.gender = 'female' THEN 'Ibu' ELSE 'Orang Tua' END,
+      CASE WHEN pm.gender = 'male' THEN 'paternal' WHEN pm.gender = 'female' THEN 'maternal' ELSE 'neutral' END,
+      'biological', 1
+    FROM _tmp_bio_edges e
+    INNER JOIN public.family_members pm ON pm.id = e.parent_id
+    ON CONFLICT DO NOTHING;
+
+    -- Anak biologis
+    INSERT INTO public.family_derived_relationships (
+      family_id, member_id, related_member_id, relationship_type, relationship_label, relationship_side, relationship_category, depth
+    )
+    SELECT
+      p_family_id, e.parent_id, e.child_id,
+      CASE WHEN cm.gender = 'male' THEN 'son' WHEN cm.gender = 'female' THEN 'daughter' ELSE 'child' END,
+      CASE WHEN cm.gender = 'male' THEN 'Anak Laki-laki' WHEN cm.gender = 'female' THEN 'Anak Perempuan' ELSE 'Anak' END,
+      'neutral', 'biological', 1
+    FROM _tmp_bio_edges e
+    INNER JOIN public.family_members cm ON cm.id = e.child_id
+    ON CONFLICT DO NOTHING;
+
+    -- Saudara kandung (otomatis dari orang tua biologis yang sama)
+    INSERT INTO public.family_derived_relationships (
+      family_id, member_id, related_member_id, relationship_type, relationship_label, relationship_side, relationship_category, depth
+    )
+    SELECT DISTINCT
+      p_family_id, e1.child_id, e2.child_id,
+      CASE WHEN s2.gender = 'male' THEN 'brother' WHEN s2.gender = 'female' THEN 'sister' ELSE 'sibling' END,
+      CASE
+        WHEN s2.birth_date IS NOT NULL AND s1.birth_date IS NOT NULL AND s2.birth_date < s1.birth_date THEN 'Kakak'
+        WHEN s2.birth_date IS NOT NULL AND s1.birth_date IS NOT NULL AND s2.birth_date > s1.birth_date THEN 'Adik'
+        WHEN s2.gender = 'male' THEN 'Saudara Laki-laki'
+        WHEN s2.gender = 'female' THEN 'Saudara Perempuan'
+        ELSE 'Saudara Kandung'
+      END,
+      'neutral', 'biological', 1
+    FROM _tmp_bio_edges e1
+    INNER JOIN _tmp_bio_edges e2 ON e1.parent_id = e2.parent_id AND e1.child_id <> e2.child_id
+    INNER JOIN public.family_members s1 ON s1.id = e1.child_id
+    INNER JOIN public.family_members s2 ON s2.id = e2.child_id
+    ON CONFLICT DO NOTHING;
+
+    -- Kakek & Nenek (dari pihak Ayah maupun Ibu)
+    INSERT INTO public.family_derived_relationships (
+      family_id, member_id, related_member_id, relationship_type, relationship_label, relationship_side, relationship_category, depth
+    )
+    SELECT DISTINCT
+      p_family_id, e_child.child_id, e_parent.parent_id,
+      CASE
+        WHEN pm.gender = 'male' AND gpm.gender = 'female' THEN 'paternal_grandmother'
+        WHEN pm.gender = 'male' THEN 'paternal_grandfather'
+        WHEN pm.gender = 'female' AND gpm.gender = 'female' THEN 'maternal_grandmother'
+        WHEN pm.gender = 'female' THEN 'maternal_grandfather'
+        ELSE 'grandparent'
+      END,
+      CASE
+        WHEN pm.gender = 'male' AND gpm.gender = 'female' THEN 'Nenek dari pihak Ayah'
+        WHEN pm.gender = 'male' THEN 'Kakek dari pihak Ayah'
+        WHEN pm.gender = 'female' AND gpm.gender = 'female' THEN 'Nenek dari pihak Ibu'
+        WHEN pm.gender = 'female' THEN 'Kakek dari pihak Ibu'
+        WHEN gpm.gender = 'female' THEN 'Nenek'
+        ELSE 'Kakek'
+      END,
+      CASE WHEN pm.gender = 'male' THEN 'paternal' WHEN pm.gender = 'female' THEN 'maternal' ELSE 'neutral' END,
+      'biological', 2
+    FROM _tmp_bio_edges e_child
+    INNER JOIN _tmp_bio_edges e_parent ON e_parent.child_id = e_child.parent_id
+    INNER JOIN public.family_members pm ON pm.id = e_child.parent_id
+    INNER JOIN public.family_members gpm ON gpm.id = e_parent.parent_id
+    WHERE e_child.child_id <> e_parent.parent_id
+    ON CONFLICT DO NOTHING;
+
+    -- Cucu (balikan dari Kakek/Nenek)
+    INSERT INTO public.family_derived_relationships (
+      family_id, member_id, related_member_id, relationship_type, relationship_label, relationship_side, relationship_category, depth
+    )
+    SELECT DISTINCT
+      p_family_id, e_parent.parent_id, e_child.child_id,
+      CASE WHEN gcm.gender = 'male' THEN 'grandson' WHEN gcm.gender = 'female' THEN 'granddaughter' ELSE 'grandchild' END,
+      CASE WHEN gcm.gender = 'male' THEN 'Cucu Laki-laki' WHEN gcm.gender = 'female' THEN 'Cucu Perempuan' ELSE 'Cucu' END,
+      'neutral', 'biological', 2
+    FROM _tmp_bio_edges e_child
+    INNER JOIN _tmp_bio_edges e_parent ON e_parent.child_id = e_child.parent_id
+    INNER JOIN public.family_members gcm ON gcm.id = e_child.child_id
+    WHERE e_child.child_id <> e_parent.parent_id
+    ON CONFLICT DO NOTHING;
+
+    -- Paman & Bibi (saudara kandung Ayah/Ibu)
+    INSERT INTO public.family_derived_relationships (
+      family_id, member_id, related_member_id, relationship_type, relationship_label, relationship_side, relationship_category, depth
+    )
+    SELECT DISTINCT
+      p_family_id, e_child.child_id, e_sib.child_id,
+      CASE
+        WHEN pm.gender = 'female' AND ua.gender = 'female' THEN 'maternal_aunt'
+        WHEN pm.gender = 'female' THEN 'maternal_uncle'
+        WHEN ua.gender = 'female' THEN 'paternal_aunt'
+        ELSE 'paternal_uncle'
+      END,
+      CASE
+        WHEN pm.gender = 'female' AND ua.gender = 'female' THEN 'Bibi dari pihak Ibu'
+        WHEN pm.gender = 'female' THEN 'Paman dari pihak Ibu'
+        WHEN ua.gender = 'female' THEN 'Bibi dari pihak Ayah'
+        ELSE 'Paman dari pihak Ayah'
+      END,
+      CASE WHEN pm.gender = 'female' THEN 'maternal' ELSE 'paternal' END,
+      'extended', 2
+    FROM _tmp_bio_edges e_child
+    INNER JOIN public.family_members pm ON pm.id = e_child.parent_id
+    INNER JOIN _tmp_bio_edges e_gp ON e_gp.child_id = e_child.parent_id
+    INNER JOIN _tmp_bio_edges e_sib ON e_sib.parent_id = e_gp.parent_id AND e_sib.child_id <> e_child.parent_id
+    INNER JOIN public.family_members ua ON ua.id = e_sib.child_id
+    WHERE e_child.child_id <> e_sib.child_id
+    ON CONFLICT DO NOTHING;
+
+    -- Sepupu (anak dari saudara kandung orang tua)
+    INSERT INTO public.family_derived_relationships (
+      family_id, member_id, related_member_id, relationship_type, relationship_label, relationship_side, relationship_category, depth
+    )
+    SELECT DISTINCT
+      p_family_id, e_child.child_id, e_cousin.child_id,
+      CASE WHEN pm.gender = 'female' THEN 'maternal_cousin' ELSE 'paternal_cousin' END,
+      CASE
+        WHEN pm.gender = 'female' AND cm.gender = 'male' THEN 'Sepupu Laki-laki dari pihak Ibu'
+        WHEN pm.gender = 'female' AND cm.gender = 'female' THEN 'Sepupu Perempuan dari pihak Ibu'
+        WHEN pm.gender = 'female' THEN 'Sepupu dari pihak Ibu'
+        WHEN cm.gender = 'male' THEN 'Sepupu Laki-laki dari pihak Ayah'
+        WHEN cm.gender = 'female' THEN 'Sepupu Perempuan dari pihak Ayah'
+        ELSE 'Sepupu dari pihak Ayah'
+      END,
+      CASE WHEN pm.gender = 'female' THEN 'maternal' ELSE 'paternal' END,
+      'extended', 2
+    FROM _tmp_bio_edges e_child
+    INNER JOIN public.family_members pm ON pm.id = e_child.parent_id
+    INNER JOIN _tmp_bio_edges e_gp ON e_gp.child_id = e_child.parent_id
+    INNER JOIN _tmp_bio_edges e_sib ON e_sib.parent_id = e_gp.parent_id AND e_sib.child_id <> e_child.parent_id
+    INNER JOIN _tmp_bio_edges e_cousin ON e_cousin.parent_id = e_sib.child_id
+    INNER JOIN public.family_members cm ON cm.id = e_cousin.child_id
+    WHERE e_child.child_id <> e_cousin.child_id
+    ON CONFLICT DO NOTHING;
+
+    -- Keponakan (anak dari saudara kandung)
+    INSERT INTO public.family_derived_relationships (
+      family_id, member_id, related_member_id, relationship_type, relationship_label, relationship_side, relationship_category, depth
+    )
+    SELECT DISTINCT
+      p_family_id, e1.child_id, e_kid.child_id,
+      CASE WHEN km.gender = 'female' THEN 'niece' ELSE 'nephew' END,
+      CASE WHEN km.gender = 'male' THEN 'Keponakan Laki-laki' WHEN km.gender = 'female' THEN 'Keponakan Perempuan' ELSE 'Keponakan' END,
+      'neutral', 'extended', 2
+    FROM _tmp_bio_edges e1
+    INNER JOIN _tmp_bio_edges e2 ON e1.parent_id = e2.parent_id AND e1.child_id <> e2.child_id
+    INNER JOIN _tmp_bio_edges e_kid ON e_kid.parent_id = e2.child_id
+    INNER JOIN public.family_members km ON km.id = e_kid.child_id
+    WHERE e1.child_id <> e_kid.child_id
+    ON CONFLICT DO NOTHING;
+
+    -- Mertua & Menantu & Ipar dari ikatan pasangan
+    INSERT INTO public.family_derived_relationships (
+      family_id, member_id, related_member_id, relationship_type, relationship_label, relationship_side, relationship_category, depth
+    )
+    SELECT DISTINCT
+      p_family_id, sp.a_id, e_sp.parent_id,
+      'parent_in_law',
+      CASE WHEN pm.gender = 'male' THEN 'Ayah Mertua' WHEN pm.gender = 'female' THEN 'Ibu Mertua' ELSE 'Mertua' END,
+      'neutral', 'marriage', 1
+    FROM _tmp_spouses sp
+    INNER JOIN _tmp_bio_edges e_sp ON e_sp.child_id = sp.b_id
+    INNER JOIN public.family_members pm ON pm.id = e_sp.parent_id
+    WHERE sp.a_id <> e_sp.parent_id
+    ON CONFLICT DO NOTHING;
+
+    INSERT INTO public.family_derived_relationships (
+      family_id, member_id, related_member_id, relationship_type, relationship_label, relationship_side, relationship_category, depth
+    )
+    SELECT DISTINCT
+      p_family_id, e_ch.parent_id, sp.b_id,
+      'child_in_law', 'Menantu', 'neutral', 'marriage', 1
+    FROM _tmp_bio_edges e_ch
+    INNER JOIN _tmp_spouses sp ON sp.a_id = e_ch.child_id
+    WHERE e_ch.parent_id <> sp.b_id
+    ON CONFLICT DO NOTHING;
+
+    INSERT INTO public.family_derived_relationships (
+      family_id, member_id, related_member_id, relationship_type, relationship_label, relationship_side, relationship_category, depth
+    )
+    SELECT DISTINCT
+      p_family_id, sp.a_id, sib2.child_id,
+      'sibling_in_law', 'Saudara Ipar', 'neutral', 'marriage', 1
+    FROM _tmp_spouses sp
+    INNER JOIN _tmp_bio_edges sib1 ON sib1.child_id = sp.b_id
+    INNER JOIN _tmp_bio_edges sib2 ON sib2.parent_id = sib1.parent_id AND sib2.child_id <> sp.b_id
+    WHERE sp.a_id <> sib2.child_id
+    ON CONFLICT DO NOTHING;
+
+    INSERT INTO public.family_derived_relationships (
+      family_id, member_id, related_member_id, relationship_type, relationship_label, relationship_side, relationship_category, depth
+    )
+    SELECT DISTINCT
+      p_family_id, sib1.child_id, sp.b_id,
+      'sibling_in_law', 'Saudara Ipar', 'neutral', 'marriage', 1
+    FROM _tmp_bio_edges sib1
+    INNER JOIN _tmp_bio_edges sib2 ON sib2.parent_id = sib1.parent_id AND sib2.child_id <> sib1.child_id
+    INNER JOIN _tmp_spouses sp ON sp.a_id = sib2.child_id
+    WHERE sib1.child_id <> sp.b_id
+    ON CONFLICT DO NOTHING;
+
+    PERFORM set_config('app.recalc_running', 'off', true);
+  EXCEPTION WHEN OTHERS THEN
+    PERFORM set_config('app.recalc_running', 'off', true);
+    RAISE;
+  END;
+END;
+$$;
+
+-- Trigger sinkronisasi otomatis saat family_members, family_relationships, atau family_marriages berubah
+CREATE OR REPLACE FUNCTION public.trg_fn_recalc_after_change()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_fid UUID;
+BEGIN
+  IF current_setting('app.recalc_running', true) = 'on' THEN
+    RETURN COALESCE(NEW, OLD);
+  END IF;
+
+  IF TG_OP = 'DELETE' THEN
+    v_fid := OLD.family_id;
+  ELSE
+    v_fid := NEW.family_id;
+  END IF;
+
+  IF v_fid IS NOT NULL THEN
+    PERFORM public.recalculate_family_kinship_and_generations(v_fid);
+  END IF;
+
+  RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+CREATE OR REPLACE TRIGGER trg_recalc_on_members
+  AFTER INSERT OR UPDATE OF father_id, mother_id, gender, birth_date, family_id OR DELETE
+  ON public.family_members
+  FOR EACH ROW EXECUTE FUNCTION public.trg_fn_recalc_after_change();
+
+CREATE OR REPLACE TRIGGER trg_recalc_on_relationships
+  AFTER INSERT OR UPDATE OR DELETE
+  ON public.family_relationships
+  FOR EACH ROW EXECUTE FUNCTION public.trg_fn_recalc_after_change();
+
+CREATE OR REPLACE TRIGGER trg_recalc_on_marriages
+  AFTER INSERT OR UPDATE OR DELETE
+  ON public.family_marriages
+  FOR EACH ROW EXECUTE FUNCTION public.trg_fn_recalc_after_change();
+
+-- RPC eksplisit yang dapat dipanggil klien untuk memastikan rekalkulasi penuh
+CREATE OR REPLACE FUNCTION public.rpc_recalculate_family(p_family_id UUID)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF NOT public.can_write_family(p_family_id) THEN
+    RAISE EXCEPTION 'Akses ditolak untuk menghitung ulang silsilah keluarga ini.';
+  END IF;
+  PERFORM public.recalculate_family_kinship_and_generations(p_family_id);
+  RETURN TRUE;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.rpc_recalculate_family(UUID) TO anon, authenticated;
+
+-- Tambahkan tabel turunan ke realtime publication
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_publication_tables
+      WHERE pubname = 'supabase_realtime'
+        AND schemaname = 'public'
+        AND tablename = 'family_derived_relationships'
+    ) THEN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.family_derived_relationships;
+    END IF;
+  END IF;
+END $$;
+
+-- Jalankan backfill awal untuk seluruh keluarga yang sudah ada (aman & non-destruktif)
+DO $$
+DECLARE
+  fam RECORD;
+BEGIN
+  FOR fam IN SELECT id FROM public.families LOOP
+    PERFORM public.recalculate_family_kinship_and_generations(fam.id);
+  END LOOP;
+END $$;
+

@@ -222,7 +222,7 @@ export type MemberInput = Omit<FamilyMember, 'id' | 'family_id' | 'created_at' |
 
 export async function createFamilyMember(
   familyId: string,
-  input: MemberInput
+  input: MemberInput & { father_id?: string | null; mother_id?: string | null }
 ): Promise<FamilyMember> {
   if (!supabase) throw new Error(getReadableSupabaseError(null));
 
@@ -235,12 +235,19 @@ export async function createFamilyMember(
       birth_date: input.birth_date || null,
       death_date: input.is_alive ? null : input.death_date || null,
       death_place: input.is_alive ? null : input.death_place || null,
+      father_id: input.father_id || null,
+      mother_id: input.mother_id || null,
     })
     .select()
     .single();
 
   if (error) throw new Error(getReadableSupabaseError(error));
   const created = data as FamilyMember;
+  try {
+    await supabase.rpc('rpc_recalculate_family', { p_family_id: familyId });
+  } catch {
+    // Non-blocking fallback
+  }
   await logActivity(familyId, 'create', 'member', `Menambahkan anggota baru: ${created.full_name}`, created.id);
   return created;
 }
@@ -248,18 +255,22 @@ export async function createFamilyMember(
 export async function updateFamilyMember(
   id: string,
   familyId: string,
-  input: Partial<MemberInput>
+  input: Partial<MemberInput & { father_id?: string | null; mother_id?: string | null }>
 ): Promise<FamilyMember> {
   if (!supabase) throw new Error(getReadableSupabaseError(null));
 
-  const payload: Partial<MemberInput> = {};
+  const payload: Record<string, unknown> = {};
   for (const [rawKey, value] of Object.entries(input)) {
     if (value !== undefined) {
-      (payload as Record<string, unknown>)[rawKey] = value;
+      if (rawKey === 'father_id' || rawKey === 'mother_id') {
+        payload[rawKey] = value || null;
+      } else {
+        payload[rawKey] = value;
+      }
     }
   }
 
-  if (payload.full_name !== undefined) {
+  if (payload.full_name !== undefined && typeof payload.full_name === 'string') {
     payload.full_name = payload.full_name.trim();
   }
   if (payload.is_alive === true) {
@@ -267,7 +278,6 @@ export async function updateFamilyMember(
     payload.death_place = null;
   }
 
-  // If no columns changed, return current stored row cleanly without touching the DB
   if (Object.keys(payload).length === 0) {
     const { data: currentRow, error: fetchErr } = await supabase
       .from('family_members')
@@ -290,6 +300,11 @@ export async function updateFamilyMember(
 
   if (error) throw new Error(getReadableSupabaseError(error));
   const updated = data as FamilyMember;
+  try {
+    await supabase.rpc('rpc_recalculate_family', { p_family_id: familyId });
+  } catch {
+    // Non-blocking fallback
+  }
   await logActivity(familyId, 'update', 'member', `Memperbarui profil: ${updated.full_name}`, updated.id);
   return updated;
 }

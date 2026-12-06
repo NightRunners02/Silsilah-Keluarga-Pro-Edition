@@ -172,7 +172,13 @@ export interface FamilyMember {
   achievements: string | null;
   notes: string | null;
   photo_url: string | null;
-  custom_generation: number | null;
+  custom_generation?: number | null;
+  father_id?: string | null;
+  mother_id?: string | null;
+  generation_number?: number | null;
+  generation_conflict?: boolean;
+  generation_conflict_note?: string | null;
+  marital_status?: string;
   created_at: string;
   updated_at: string;
 }
