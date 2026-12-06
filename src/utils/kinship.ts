@@ -1482,6 +1482,20 @@ export function wouldCreateParentChildCycle(
   return false;
 }
 
+export function getAllDescendantIds(memberId: string, graph: KinshipGraph): Set<string> {
+  const visited = new Set<string>();
+  const queue = Array.from(graph.bioChildrenOf.get(memberId) || []);
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    for (const c of graph.bioChildrenOf.get(cur) || []) {
+      if (!visited.has(c)) queue.push(c);
+    }
+  }
+  return visited;
+}
+
 export function getMemberMaritalStatusKey(
   memberId: string,
   graph: KinshipGraph

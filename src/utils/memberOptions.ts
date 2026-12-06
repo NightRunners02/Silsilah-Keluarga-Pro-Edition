@@ -82,6 +82,9 @@ export interface MemberFormDraft {
   achievements: string;
   notes: string;
   photo_url: string;
+  custom_generation: string;
+  father_id?: string;
+  mother_id?: string;
 }
 
 export type MemberUpdatePatch = Partial<
@@ -258,6 +261,33 @@ export function buildMemberDiffPatch(
   checkText('achievements', draft.achievements, original.achievements);
   checkText('notes', draft.notes, original.notes);
   checkText('photo_url', draft.photo_url, original.photo_url);
+
+  if (draft.father_id !== undefined) {
+    const nextFather = draft.father_id.trim() || null;
+    const origFather = original.father_id || null;
+    if (nextFather !== origFather) {
+      patch.father_id = nextFather;
+      changedLabels.push(FIELD_LABELS.father_id);
+    }
+  }
+
+  if (draft.mother_id !== undefined) {
+    const nextMother = draft.mother_id.trim() || null;
+    const origMother = original.mother_id || null;
+    if (nextMother !== origMother) {
+      patch.mother_id = nextMother;
+      changedLabels.push(FIELD_LABELS.mother_id);
+    }
+  }
+
+  if (draft.custom_generation !== undefined) {
+    const nextGen = draft.custom_generation.trim() ? Number(draft.custom_generation) : null;
+    const origGen = original.custom_generation ?? null;
+    if (nextGen !== origGen) {
+      patch.custom_generation = nextGen;
+      changedLabels.push(FIELD_LABELS.custom_generation);
+    }
+  }
 
   return { patch, changedLabels };
 }

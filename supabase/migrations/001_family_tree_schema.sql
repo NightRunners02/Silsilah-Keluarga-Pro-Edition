@@ -2907,6 +2907,17 @@ BEGIN
     ON CONFLICT DO NOTHING;
 
     -- 3. Hitung generasi biologis secara topologis (akar = Gen 1, anak = ayah/ibu + 1)
+    -- 3a. Inisialisasi dari custom_generation yang ditentukan eksplisit
+    INSERT INTO _tmp_gen_levels (member_id, lvl)
+    SELECT fm.id, fm.custom_generation
+    FROM public.family_members fm
+    WHERE fm.family_id = p_family_id
+      AND fm.custom_generation IS NOT NULL
+      AND fm.custom_generation BETWEEN 1 AND 30
+    ON CONFLICT (member_id) DO UPDATE
+    SET lvl = EXCLUDED.lvl;
+
+    -- 3b. Inisialisasi akar yang belum memiliki level
     INSERT INTO _tmp_gen_levels (member_id, lvl)
     SELECT fm.id, 1
     FROM public.family_members fm
@@ -2915,7 +2926,8 @@ BEGIN
       AND (
         EXISTS (SELECT 1 FROM _tmp_bio_edges e WHERE e.parent_id = fm.id)
         OR EXISTS (SELECT 1 FROM _tmp_spouses sp WHERE sp.a_id = fm.id)
-      );
+      )
+    ON CONFLICT (member_id) DO NOTHING;
 
     -- Propagasi berulang (maks 30 kedalaman generasi)
     FOR i IN 1..30 LOOP
@@ -2925,8 +2937,14 @@ BEGIN
       INNER JOIN _tmp_gen_levels g ON g.member_id = e.parent_id
       GROUP BY e.child_id
       ON CONFLICT (member_id) DO UPDATE
-      SET lvl = GREATEST(_tmp_gen_levels.lvl, EXCLUDED.lvl)
-      WHERE _tmp_gen_levels.lvl < EXCLUDED.lvl;
+      SET lvl = CASE
+        -- Jika anggota memiliki custom_generation eksplisit, pertahankan custom_generation
+        WHEN EXISTS (
+          SELECT 1 FROM public.family_members fm
+          WHERE fm.id = _tmp_gen_levels.member_id AND fm.custom_generation IS NOT NULL
+        ) THEN _tmp_gen_levels.lvl
+        ELSE GREATEST(_tmp_gen_levels.lvl, EXCLUDED.lvl)
+      END;
 
       -- Selaraskan pasangan yang belum memiliki level dari pasangannya
       INSERT INTO _tmp_gen_levels (member_id, lvl)
@@ -2934,6 +2952,10 @@ BEGIN
       FROM _tmp_spouses sp
       INNER JOIN _tmp_gen_levels g ON g.member_id = sp.a_id
       WHERE NOT EXISTS (SELECT 1 FROM _tmp_bio_edges e WHERE e.child_id = sp.b_id)
+        AND NOT EXISTS (
+          SELECT 1 FROM public.family_members fm
+          WHERE fm.id = sp.b_id AND fm.custom_generation IS NOT NULL
+        )
       ON CONFLICT (member_id) DO NOTHING;
 
       -- Propagasi balik bila salah satu pasangan punya orang tua di komponen terhubung
@@ -2942,6 +2964,10 @@ BEGIN
       FROM _tmp_spouses sp
       INNER JOIN _tmp_gen_levels g ON g.member_id = sp.a_id
       WHERE EXISTS (SELECT 1 FROM _tmp_bio_edges e WHERE e.child_id = sp.b_id)
+        AND NOT EXISTS (
+          SELECT 1 FROM public.family_members fm
+          WHERE fm.id = sp.b_id AND fm.custom_generation IS NOT NULL
+        )
       ON CONFLICT (member_id) DO UPDATE
       SET lvl = GREATEST(_tmp_gen_levels.lvl, EXCLUDED.lvl)
       WHERE _tmp_gen_levels.lvl < EXCLUDED.lvl;
@@ -2950,7 +2976,7 @@ BEGIN
     -- Perbarui generasi, status konflik orang tua berbeda generasi, & status pernikahan di family_members
     UPDATE public.family_members fm
     SET
-      generation_number = computed.next_gen,
+      generation_number = COALESCE(fm.custom_generation, computed.next_gen),
       generation_conflict = computed.has_conflict,
       generation_conflict_note = computed.conflict_note,
       marital_status = computed.next_marital
@@ -3242,6 +3268,83 @@ BEGIN
 END;
 $$;
 
+-- Validasi integritas orang tua biologis, cegah siklus keturunan, dan pastikan family_id konsisten
+CREATE OR REPLACE FUNCTION public.trg_fn_validate_family_member()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_parent_fam UUID;
+  v_is_cycle BOOLEAN := FALSE;
+BEGIN
+  IF NEW.full_name IS NULL OR char_length(trim(NEW.full_name)) < 2 THEN
+    RAISE EXCEPTION 'Nama lengkap wajib diisi minimal 2 karakter.';
+  END IF;
+
+  IF NEW.father_id IS NOT NULL AND NEW.father_id = NEW.id THEN
+    RAISE EXCEPTION 'Anggota tidak dapat menjadi ayah bagi dirinya sendiri.';
+  END IF;
+
+  IF NEW.mother_id IS NOT NULL AND NEW.mother_id = NEW.id THEN
+    RAISE EXCEPTION 'Anggota tidak dapat menjadi ibu bagi dirinya sendiri.';
+  END IF;
+
+  IF NEW.father_id IS NOT NULL AND NEW.mother_id IS NOT NULL AND NEW.father_id = NEW.mother_id THEN
+    RAISE EXCEPTION 'Ayah dan Ibu biologis tidak boleh merupakan orang yang sama.';
+  END IF;
+
+  IF NEW.father_id IS NOT NULL THEN
+    SELECT family_id INTO v_parent_fam FROM public.family_members WHERE id = NEW.father_id;
+    IF v_parent_fam IS DISTINCT FROM NEW.family_id THEN
+      RAISE EXCEPTION 'Ayah biologis harus berada di dalam pohon keluarga yang sama.';
+    END IF;
+  END IF;
+
+  IF NEW.mother_id IS NOT NULL THEN
+    SELECT family_id INTO v_parent_fam FROM public.family_members WHERE id = NEW.mother_id;
+    IF v_parent_fam IS DISTINCT FROM NEW.family_id THEN
+      RAISE EXCEPTION 'Ibu biologis harus berada di dalam pohon keluarga yang sama.';
+    END IF;
+  END IF;
+
+  -- Pencegahan siklus keturunan pada update atau insert
+  IF (NEW.father_id IS NOT NULL OR NEW.mother_id IS NOT NULL) AND NEW.id IS NOT NULL THEN
+    WITH RECURSIVE ancestors AS (
+      SELECT NEW.father_id AS parent_id
+      WHERE NEW.father_id IS NOT NULL
+      UNION
+      SELECT NEW.mother_id AS parent_id
+      WHERE NEW.mother_id IS NOT NULL
+      UNION
+      SELECT m.father_id
+      FROM public.family_members m
+      INNER JOIN ancestors a ON a.parent_id = m.id
+      WHERE m.father_id IS NOT NULL
+      UNION
+      SELECT m.mother_id
+      FROM public.family_members m
+      INNER JOIN ancestors a ON a.parent_id = m.id
+      WHERE m.mother_id IS NOT NULL
+    )
+    SELECT EXISTS (SELECT 1 FROM ancestors WHERE parent_id = NEW.id) INTO v_is_cycle;
+
+    IF v_is_cycle THEN
+      RAISE EXCEPTION 'Relasi membentuk siklus silsilah (anggota tidak dapat menjadi keturunan dari anak atau cucunya sendiri).';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_validate_family_member ON public.family_members;
+CREATE TRIGGER trg_validate_family_member
+  BEFORE INSERT OR UPDATE OF full_name, father_id, mother_id, family_id
+  ON public.family_members
+  FOR EACH ROW EXECUTE FUNCTION public.trg_fn_validate_family_member();
+
 -- Trigger sinkronisasi otomatis saat family_members, family_relationships, atau family_marriages berubah
 CREATE OR REPLACE FUNCTION public.trg_fn_recalc_after_change()
 RETURNS TRIGGER
@@ -3271,7 +3374,7 @@ END;
 $$;
 
 CREATE OR REPLACE TRIGGER trg_recalc_on_members
-  AFTER INSERT OR UPDATE OF father_id, mother_id, gender, birth_date, family_id OR DELETE
+  AFTER INSERT OR UPDATE OF father_id, mother_id, custom_generation, gender, birth_date, family_id OR DELETE
   ON public.family_members
   FOR EACH ROW EXECUTE FUNCTION public.trg_fn_recalc_after_change();
 

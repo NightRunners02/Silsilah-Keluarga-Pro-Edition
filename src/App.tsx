@@ -266,7 +266,7 @@ export default function App() {
           {activeSection === 'tree' && (
             <FamilyTreePage
               familyId={activeFamilyId}
-              canEdit={canEditFamily}
+              canEdit={false}
               currentUserMemberId={session?.member_id || null}
               theme={theme}
               members={members}
